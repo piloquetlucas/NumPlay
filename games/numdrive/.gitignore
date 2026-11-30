@@ -2,6 +2,6 @@ output/
 host/nd
 host/nd_*
 host/out*/
-host/test_inflate
+host/test_lzma
 src/pack.c
 host/*.dSYM/

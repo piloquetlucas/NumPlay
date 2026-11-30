@@ -5,9 +5,9 @@
       "file": "levels/reference/StereoMadness.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "e42799a8d482d3a99d6f91f715de89258c2f95d4ea863151fe617bdb7c661ed3",
-      "objects": 2272,
+      "objects": 1403,
       "events": 19,
-      "compressed_bytes": 2307,
+      "compressed_bytes": 1231,
       "skipped_ids": {}
     },
     {
@@ -15,9 +15,9 @@
       "file": "levels/reference/BackOnTrack.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "6e77d5d126da52f8010cc775030e2376c685bd2dd930f7bc7f7eddc13da85f75",
-      "objects": 1530,
+      "objects": 1009,
       "events": 15,
-      "compressed_bytes": 1468,
+      "compressed_bytes": 846,
       "skipped_ids": {}
     },
     {
@@ -25,9 +25,9 @@
       "file": "levels/reference/Polargeist.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "bb75d5f0ab577c7586c1143202f54dd39ba9237ed49a20cab3132092161b8e02",
-      "objects": 1509,
+      "objects": 1244,
       "events": 22,
-      "compressed_bytes": 1938,
+      "compressed_bytes": 1397,
       "skipped_ids": {}
     },
     {
@@ -35,9 +35,9 @@
       "file": "levels/reference/DryOut.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "29349b1d9a72cf832a7236674e0360834203c35a16d90ebe2152bbbe72b3b0e3",
-      "objects": 1402,
+      "objects": 1168,
       "events": 42,
-      "compressed_bytes": 1837,
+      "compressed_bytes": 1314,
       "skipped_ids": {}
     },
     {
@@ -45,9 +45,9 @@
       "file": "levels/reference/BaseAfterBase.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "f43634e6b4f5e0d02ff903f7890e478a1b61ba714b960d684aed0e85fa3ae94f",
-      "objects": 2126,
+      "objects": 1544,
       "events": 20,
-      "compressed_bytes": 2273,
+      "compressed_bytes": 1429,
       "skipped_ids": {}
     },
     {
@@ -55,9 +55,9 @@
       "file": "levels/reference/CantLetGo.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "0e081466ff06567cf8eddbcb2a0b6580867838be30bcff74954d7f1bc9b0aa4d",
-      "objects": 1691,
+      "objects": 1569,
       "events": 13,
-      "compressed_bytes": 2006,
+      "compressed_bytes": 1700,
       "skipped_ids": {}
     },
     {
@@ -65,9 +65,9 @@
       "file": "levels/reference/Jumper.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "20918d084e122190dff545fc20a2a91037bd82e0dce5db002486fdf6563c862a",
-      "objects": 2767,
+      "objects": 2255,
       "events": 46,
-      "compressed_bytes": 2622,
+      "compressed_bytes": 1889,
       "skipped_ids": {}
     },
     {
@@ -75,9 +75,9 @@
       "file": "levels/reference/TimeMachine.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "9892fedc491a190403b109f6561edcc8085f0ad802773cab076ac70eea9fb369",
-      "objects": 3563,
+      "objects": 2565,
       "events": 30,
-      "compressed_bytes": 4610,
+      "compressed_bytes": 3005,
       "skipped_ids": {
         "45": 3,
         "46": 3
@@ -88,9 +88,9 @@
       "file": "levels/reference/Cycles.gmd",
       "source": "https://github.com/AleFunky/gd3ds/tree/cdea1c2fad3d67fa17d2cfa781013b0ee58bb280/romfs/main_levels",
       "sha256": "7da96eba59a34ca99d20081838c35468bf29312051fbe8bd178c62ff1edbd9e5",
-      "objects": 3852,
+      "objects": 2271,
       "events": 66,
-      "compressed_bytes": 4302,
+      "compressed_bytes": 2534,
       "skipped_ids": {
         "45": 2,
         "46": 1
@@ -101,9 +101,9 @@
       "file": "levels/reference/Clubstep.gmd",
       "source": "https://github.com/UHDanke/gmdkit/tree/ec79468588c6beb46712fbdc142bb06fa9a1d9c5/data/txt/object_string/official/main/14.txt",
       "sha256": "e5e8ef91c0fb788bb0352ff759c85115e01f849257e36b85de028761772a8953",
-      "objects": 7506,
+      "objects": 3654,
       "events": 0,
-      "compressed_bytes": 12899,
+      "compressed_bytes": 7398,
       "skipped_ids": {}
     },
     {
@@ -111,9 +111,9 @@
       "file": "levels/reference/Deadlocked.gmd",
       "source": "https://github.com/UHDanke/gmdkit/tree/ec79468588c6beb46712fbdc142bb06fa9a1d9c5/data/txt/object_string/official/main/20.txt",
       "sha256": "9f3b0893b3aef222b9031920a3f938817655978619da74099debb60fe8742cf2",
-      "objects": 19006,
+      "objects": 5846,
       "events": 0,
-      "compressed_bytes": 42338,
+      "compressed_bytes": 11830,
       "skipped_ids": {
         "115": 3,
         "914": 16
@@ -124,9 +124,9 @@
       "file": "levels/reference/Dash.gmd",
       "source": "https://github.com/UHDanke/gmdkit/tree/ec79468588c6beb46712fbdc142bb06fa9a1d9c5/data/txt/object_string/official/main/22.txt",
       "sha256": "b6303210b41ed372c2234648c1482be8df501b5e98460805f2c4a46305d497f3",
-      "objects": 16771,
+      "objects": 2874,
       "events": 0,
-      "compressed_bytes": 51903,
+      "compressed_bytes": 7397,
       "skipped_ids": {
         "31": 10,
         "914": 4,

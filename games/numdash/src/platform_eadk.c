@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "gfx.h"
 #include <eadk.h>
 #include <string.h>
 #include "../../common/epsilon_app.h"
@@ -46,10 +47,12 @@ uint32_t platform_keys(void) {
 }
 
 /* Strips whose pixels did not change since the last frame are skipped. */
-static uint32_t strip_hash[32];
+static uint32_t strip_hash[STRIPS];
+static bool frame_sent; /* a strip of this frame was sent */
 void platform_frame_begin(bool vsync) {
   capture_keys();
   if (vsync) eadk_display_wait_for_vblank();
+  frame_sent = false;
 }
 void platform_strip(int y, int h, const uint16_t *pixels) {
 #ifdef NP_PORT
@@ -60,9 +63,10 @@ void platform_strip(int y, int h, const uint16_t *pixels) {
   const uint32_t *w = (const uint32_t *)pixels;
   uint32_t hash = 2166136261u;
   for (int i = 0, n = 320 * h / 2; i < n; i++) hash = (hash ^ w[i]) * 16777619u;
-  int slot = (y / 8) & 31;
+  int slot = (y / STRIP_H) % STRIPS;
   if (strip_hash[slot] != hash) {
     strip_hash[slot] = hash;
+    frame_sent = true;
     eadk_display_push_rect((eadk_rect_t){0, (uint16_t)y, 320, (uint16_t)h}, pixels);
   }
 #endif
@@ -74,6 +78,27 @@ void platform_frame_end(void) {
   eadk_timing_msleep(0); /* the frame is whole: shown now (the TI-Nspire shows a frame where the game waits, not where
                             it reads the keys between strips) */
 #endif
+}
+
+void platform_pace(unsigned period_ms) {
+  static uint32_t last;
+  static unsigned still;
+#ifdef NP_PORT
+  frame_sent = true;
+#endif
+  still = frame_sent ? 0 : still + 1;
+  bool idle = still > 2;
+  if (idle) period_ms = 50;
+  for (;;) {
+    uint32_t spent = (uint32_t)eadk_timing_millis() - last;
+    if (spent >= period_ms) break;
+    unsigned ms = period_ms - spent;
+    if (idle && ms > 10) ms = 10;
+    eadk_timing_msleep(ms);
+    capture_keys();
+    if (idle && captured) break; /* a key pressed: the screen may change */
+  }
+  last = (uint32_t)eadk_timing_millis();
 }
 
 /* Epsilon's record buffer, found through the userland header of the

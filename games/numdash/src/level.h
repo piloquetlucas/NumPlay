@@ -100,10 +100,11 @@ enum { CAM_STATIC, CAM_ZOOM, CAM_OFFSET };
 /* A chunk of a built-in level: one DEFLATE stream of objects whose x and y
  * (plus reach) span [x0, x1] x [y0, y1]. fmt 1 = legacy rows. */
 typedef struct {
-  uint32_t off, base;
+  uint32_t off;
   int32_t xq0;
-  float x0, x1, y0, y1;
-  uint16_t len, count, nrec, rmax;
+  float x0, x1;
+  int16_t y0, y1;   /* (whole units, rounded outwards) */
+  uint16_t base, len, count, nrec, rmax;
   uint8_t fmt;
 } LChunk;
 

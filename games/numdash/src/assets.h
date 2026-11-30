@@ -2,7 +2,7 @@
 #ifndef NUMDASH_ASSETS_H
 #define NUMDASH_ASSETS_H
 #include <stdint.h>
-typedef struct { uint16_t w, h; int16_t ax, ay; uint8_t fmt, pal; uint32_t off; } Sprite;
+typedef struct { uint8_t w, h; int8_t ax, ay; uint8_t fmt, pal; uint16_t off; } Sprite;
 typedef struct { uint8_t cap, outline; int8_t sdx, sdy; uint8_t shadow; uint16_t base; const uint8_t *advance; } Font;
 enum {
   SPR_BLOCK = 0,
@@ -112,7 +112,7 @@ enum {
 extern const Sprite sprites[SPR_COUNT];
 extern const uint8_t sprite_blob[];
 extern const uint16_t sprite_pal_rgb[][16];
-extern const uint8_t sprite_pal_a[][16];
+extern const uint8_t sprite_pal_a[][8];   /* alphas 0..15, two a byte (low nibble first) */
 enum { FONT_SMALL, FONT_BIG, FONT_HUGE };
 extern const Font fonts[3];
 extern const uint8_t font_charmap[96];

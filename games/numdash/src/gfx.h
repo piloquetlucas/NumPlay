@@ -67,6 +67,15 @@ int gfx_sprite_w(int spr, int xform);
    clipping), so callers can skip strips they would not touch. */
 void gfx_sprite_rows(int spr, int y, int xform, int *y0, int *y1);
 void gfx_sprite_ex_rows(int spr, int x16, int y16, int angle_deg16, int scale256, int *y0, int *y1);
+/* Sprite.fmt: A4, LA44 or PAL4 (tools/assets.py), plus FMT_HALF: the pixels are stored at half the
+ * sprite's size in both directions, each one covering 2 x 2 (tools/lite_assets.py). NumPlay's NumDash
+ * (without ND_EXTRA_LEVELS) has only PAL4 sprites. */
+enum { FMT_A4, FMT_LA44, FMT_PAL4, FMT_MASK = 3, FMT_HALF = 4 };
+#if ND_EXTRA_LEVELS
+#define SPR_PAL4_ONLY 0
+#else
+#define SPR_PAL4_ONLY 1
+#endif
 /* Sprites of both sets (assets.h, then assets_lv.h). */
 static inline const Sprite *sprite_def(int spr) { return spr < SPR_COUNT ? &sprites[spr] : &sprites_lv[spr - SPR_COUNT]; }
 /* Filled rectangle with anti-aliased edges (pixel coordinates). */

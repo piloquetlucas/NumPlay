@@ -73,7 +73,8 @@ static void fresh_app(void) {
 
 static void test_levels(void) {
   static Level L;
-  static const uint16_t counts[LEVEL_COUNT] = {2272, 1530, 1509, 1402, 2126, 1691, 2767, 3563, 3852, 7506, 19006, 16771,
+  /* NumPlay's twelve levels without their decoration (tools/levels.py LITE) */
+  static const uint16_t counts[LEVEL_COUNT] = {1403, 1009, 1244, 1168, 1544, 1569, 2255, 2565, 2271, 3654, 5846, 2874,
 #if ND_EXTRA_LEVELS
                                                9092, 10094, 14581, 16540
 #endif
@@ -90,6 +91,41 @@ static void test_levels(void) {
   uint8_t out[8];
   static const uint8_t bad[] = {0xff, 0xff, 0xff};
   assert(inflate_raw(out, sizeof(out), bad, sizeof(bad)) < 0);
+}
+
+/* Every sprite of both sets drawn whole, turned and scaled, in every strip (AddressSanitizer catches a
+ * read past a sprite's pixels); NumPlay's set is PAL4 only, its glyphs at full size, and a half-size sprite
+ * covers the same pixels as at full size. */
+static void test_sprites(void) {
+  unsigned drawn = 0, half = 0;
+  for (int spr = 0; spr < SPR_LV_END; spr++) {
+    const Sprite *s = sprite_def(spr);
+    if (!s->w || !s->h) continue;
+#if SPR_PAL4_ONLY
+    assert((s->fmt & FMT_MASK) == FMT_PAL4);
+#endif
+    if (s->fmt & FMT_HALF) half++;
+    for (int st = 0; st < STRIPS; st++) {
+      gfx_begin_strip(st);
+      memset(gfx_strip, 0, sizeof(uint16_t) * GFX_W * STRIP_H);
+      for (int xf = 0; xf < 8; xf++) gfx_sprite(spr, 40 + xf * 34, 120, xf, 0xffff, 256, BLEND_NORMAL);
+      gfx_sprite_ex(spr, 60 * 16, 100 * 16, 37 * 16, 256, 0, 0xffff, 256, BLEND_NORMAL);
+      gfx_sprite_ex(spr, 200 * 16, 100 * 16, 0, 512, XF_FLIPX, 0xf800, 256, BLEND_ADD);
+      gfx_sprite_ex(spr, 300 * 16, 60 * 16, 90 * 16, 128, XF_FLIPY | XF_ANCHOR, 0x07e0, 200, BLEND_NORMAL);
+    }
+    /* the pixels it covers (on a black strip, white), at full size or half */
+    if (s->w <= 40 && s->h <= 22) {
+      gfx_begin_strip(0);
+      memset(gfx_strip, 0, sizeof(uint16_t) * GFX_W * STRIP_H);
+      gfx_sprite(spr, 100 + s->ax, s->ay, 0, 0xffff, 256, BLEND_NORMAL);
+      for (int y = 0; y < STRIP_H; y++)
+        for (int x = 0; x < GFX_W; x++)
+          if (gfx_strip[y * GFX_W + x]) assert(x >= 100 && x < 100 + s->w && y < s->h);
+    }
+    drawn++;
+  }
+  for (int g = 0; g < 49; g++) assert(!(sprite_def(fonts[FONT_SMALL].base + g)->fmt & FMT_HALF));
+  assert(drawn > 300 && (half > 100) == SPR_PAL4_ONLY);
 }
 
 static void test_physics(void) {
@@ -671,6 +707,7 @@ int main(int argc, char **argv) {
   if (argc == 3 && !strcmp(argv[1], "--shots")) return shots(argv[2]);
   if (argc == 6 && !strcmp(argv[1], "--frames")) return frames(atoi(argv[2]), argv[3], argv[4], argv[5]);
   test_levels();
+  test_sprites();
   test_physics();
   test_storage();
   test_custom();
@@ -680,6 +717,6 @@ int main(int argc, char **argv) {
 #endif
   test_app();
   test_editor();
-  puts("PASS: levels, physics, checkpoints, storage safety, saves, legacy migration, menus, gameplay, editor");
+  puts("PASS: levels, sprites, physics, checkpoints, storage safety, saves, legacy migration, menus, gameplay, editor");
   return 0;
 }

@@ -10,6 +10,14 @@ trail triggers become a small event list. Also emits the C object catalogue.
 Levels 1-9 keep their first-release data exactly (whole-unit positions, file
 order) as 6-byte rows {dx, y, type, xform} so their replays stay valid.
 
+NumPlay's twelve levels (the ones of both builds) are compiled without their
+decoration (objects that never collide: LITE), so NumPlay's NumDash fits its
+flash: the gameplay objects, triggers and colours stay, and the group anchors
+are still taken from every object. Without ND_EXTRA_LEVELS, objdefs.c keeps
+the parts and tile programs of the types these levels, the editor and custom
+levels (the gameplay types below OT_LOBJ) use; levels/lite.json lists them for
+tools/lite_assets.py (the sprites NumPlay's NumDash keeps).
+
 Record columns (after the record count), one entry per record, sorted by type:
   T  zigzag(type - previous type)
   P  props: 1 rotation, 2 flips, 4 scale, 8 paint, 16 row run, 32 column run,
@@ -95,8 +103,9 @@ def decode(path):
     return header, colors, objs
 
 
-def compile_legacy(path):
-    """Levels 1-9: the same objects, positions and order as the first releases."""
+def compile_legacy(path, lite=False):
+    """Levels 1-9: the same objects, positions and order as the first releases
+    (lite: without the decoration)."""
     header, colors, raw = decode(path)
     objects, events, skipped = [], [], collections.Counter()
     for order, d in enumerate(raw):
@@ -118,6 +127,9 @@ def compile_legacy(path):
         t = od.BY_ID.get(gid)
         if not t or gid in od.EXTRA_IDS:
             skipped[gid] += 1
+            continue
+        if lite and od.OBJECTS[t - 1][2] == od.NONE:
+            header['_last_x'] = max(header.get('_last_x', 0), x * Q)   # (the level still ends where it did)
             continue
         rot = int(round(float(d.get('6', 0)) / 90)) % 4
         flips = (1 if d.get('4') == '1' else 0) | (2 if d.get('5') == '1' else 0)
@@ -307,10 +319,13 @@ class Level2:
         return rows
 
 
-def compile_new(path, is_extra=False):
+def compile_new(path, is_extra=False, lite=False, restrict=None):
     """Levels 10-12 (and with `extra` Meltdown's and SubZero's): exact
     positions (1/32 unit), any rotation, 2.0 features: colour channels,
-    groups and group triggers."""
+    groups and group triggers. lite: without the decoration (its groups'
+    anchors kept) nor the triggers that only change it; restrict: (the
+    triggers kept, by file order; the GD groups they need) from a first lite
+    pass, so that only those groups get numbers (and anchors, sets...)."""
     header, colors, raw = decode(path)
     L2 = Level2(decode_header_raw(path))
     L2.preseed(raw)
@@ -338,6 +353,10 @@ def compile_new(path, is_extra=False):
         if d.get('62') == '1' or gid == 1595:
             used_groups.update(int(v) for v in d.get('57', '').split('.') if v)
     used_groups.discard(0)
+    if restrict:
+        used_groups &= restrict[1]
+    kept_groups = set()                # (lite) dense groups holding an object that is kept
+    ref_gd = set()                     # (lite) GD groups that kept objects name (toggle rings, teleports)
     # the frame each trigger channel is travelled in (set by the gameplay
     # rotations that switch to it); channel 0 starts the level going right
     chan_frame = [0] * NCHANNELS
@@ -372,6 +391,8 @@ def compile_new(path, is_extra=False):
         gs = L2.gset([L2.group(g) for g in groups]) if groups else 0
         touch = d.get('11') == '1'
         if gid in TRIG_IDS or gid in od.FADE_TRIGGERS or gid in od.TRAIL_TRIGGERS or (is_extra and gid in EXTRA_TRIG):
+            if restrict and order not in restrict[0] and d.get('11') != '1':
+                continue
             t = compile_trigger(L2, gid, d, is_extra)
             if t is None:
                 skipped[gid] += 1
@@ -392,6 +413,7 @@ def compile_new(path, is_extra=False):
                     sc0 = float(d.get('32', 1) or 1)
                     tsx, tsy = sc0 * float(d.get('128', 1) or 1), sc0 * float(d.get('129', 1) or 1)
                     tsc = L2.scale(tsx, tsy) if (tsx, tsy) != (1, 1) else 0
+                kept_groups.update(L2.group(g) for g in groups)
                 objects.append(dict(x=int(round(x * Q)), y=int(round(y * Q)), t=od.INDEX['TOUCH'], rot=0, flips=0,
                                     scale=tsc, paint=st, order=order, ext=0, sx=max(abs(tsx), abs(tsy)) if tsc else 1.0))
             continue
@@ -401,6 +423,11 @@ def compile_new(path, is_extra=False):
             continue
         info = od.OBJECTS[t - 1]
         extra = info[8] if len(info) > 8 else {}
+        if lite and info[2] == od.NONE:
+            for g in groups:
+                anchors.setdefault(L2.group(g), (x, y))
+            header['_last_x'] = max(header.get('_last_x', 0), int(round(x * Q)))   # (the level still ends where it did)
+            continue
         rot = int(round(float(d.get('6', 0)) % 360 / 360 * 1024)) % 1024
         flips = (1 if d.get('4') == '1' else 0) | (2 if d.get('5') == '1' else 0)
         main = L2.chan(int(d.get('21', 0) or 0)) if d.get('21') else -1
@@ -432,6 +459,7 @@ def compile_new(path, is_extra=False):
                 arg = off
                 flags |= 128
         elif gid in (1594, 2902) and I(d, '51') in used_groups:
+            ref_gd.add(I(d, '51'))
             # toggle ring: the group, bit 14 = switch it on; teleport: its exit
             arg = L2.group(I(d, '51')) | (0x4000 if d.get('56') == '1' and gid == 1594 else 0)
             if gid == 2902:
@@ -451,6 +479,8 @@ def compile_new(path, is_extra=False):
             flags |= (I(d, '354') & 3) << 5
         if d.get('111') == '1':
             flags |= 16  # a portal in free mode (no band)
+        if lite and info[2] in (od.SOLID, od.HAZARD):
+            flags &= ~4   # (lite) blocks and hazards hidden under the decoration left out are shown
         st = L2.style(main, detail, zl, flags, gs, arg)
         sc = float(d.get('32', 1) or 1)
         sx, sy = sc * float(d.get('128', 1) or 1), sc * float(d.get('129', 1) or 1)
@@ -459,9 +489,21 @@ def compile_new(path, is_extra=False):
         yext = max([yreach.get(g, 0) for g in groups] or [0])
         for g in groups:
             anchors.setdefault(L2.group(g), (x, y))
+        kept_groups.update(L2.group(g) for g in groups)
         objects.append(dict(x=int(round(x * Q)), y=int(round(y * Q)), t=t, rot=rot, flips=flips, scale=scale,
                             paint=st, order=order, ext=ext, yext=yext, sx=max(abs(sx), abs(sy))))
     cmap, smap = L2.finalize()
+    if lite:
+        # (lite) blocks and hazards painted in a dark colour that never changes (the decoration left out
+        # drew the level over them) take their own colour
+        dark = lambda c: c >= 0 and cmap[c] >= L2.ndyn and sum(L2.rows[cmap[c]][:3]) < 120
+        st_of = {v: k for k, v in L2.styles.items()}
+        for o in objects:
+            key = st_of[o['paint']]
+            if od.OBJECTS[o['t'] - 1][2] in (od.SOLID, od.HAZARD) and (dark(key[0]) or dark(key[1])):
+                key = (-1 if dark(key[0]) else key[0], -1 if dark(key[1]) else key[1]) + key[2:]
+                o['paint'] = L2.style(*key)
+        cmap, smap = L2.finalize()
     for o in objects:
         o['paint'] = smap[o['paint']]
     for (_, _, _, _, t, *_) in ptrig + otrig + strig:
@@ -470,6 +512,17 @@ def compile_new(path, is_extra=False):
         if t['kind'] in (TR_COLOR, TR_PULSE) and t['flags'] & 64:
             t['copy'] = cmap[t['copy']]
     objects.sort(key=lambda o: (o['x'], o['order']))
+    if lite:
+        ptrig, strig = prune_triggers(L2, objects, kept_groups, ptrig, otrig, strig)
+        # what a second pass keeps: these triggers (touch ones all stay), and the groups they and the objects name
+        gd_of = {v: k for k, v in L2.groups.items()}
+        need = set()
+        for r in ptrig + otrig + strig:
+            need |= trigger_groups(r[4])
+            need.update(L2.gset_data[r[3] + 1:r[3] + 1 + L2.gset_data[r[3]]] if r[3] else [])
+        for r in strig:
+            need.update(r[5])
+        header['_restrict'] = ({r[2] for r in ptrig + otrig + strig}, {gd_of[g] for g in need if g in gd_of} | ref_gd)
     # position triggers: one list per channel, in the order its frame
     # travels (the forward coordinate, 1/8 unit)
     def fwd(frame, x, y):
@@ -517,6 +570,85 @@ def compile_new(path, is_extra=False):
                      anchors=[(max(-32767, min(32767, int(round(ax)))), max(-32767, min(32767, int(round(ay))))) for ax, ay in anch])
     events = []
     return header, colors, objects, events, skipped, L2, bytes(stream), touch_offs, npos + len(strig), trig_info
+
+
+def trigger_groups(t):
+    """the dense groups a trigger names"""
+    k, out = t['kind'], set()
+    one = lambda v: out.add(v - 1) if v else None      # fields holding a group + 1 (0: none)
+    if k in (TR_MOVE, TR_ALPHA, TR_TOGGLE) or (k == TR_PULSE and t['flags'] & 1):
+        out.add(t['target'])
+    if k == TR_MOVE and t['flags'] & 4:
+        one(t['to'])
+        one(t['centre'])
+    if k in (TR_SPAWN, TR_STOP, TR_ROTATE, TR_FOLLOW, TR_COUNT, TR_COMPARE, TR_COLLISION, TR_TAP):
+        one(t['target'])
+    if k == TR_ROTATE:
+        one(t['centre'])
+    if k == TR_FOLLOW:
+        one(t['follow'])
+    if k == TR_COMPARE:
+        one(t['other'])
+    if k == TR_SPAWN:
+        for a, b in t['remap']:
+            one(a)
+            one(b)
+    if k == TR_CAMERA and t['cam'] == CAM_STATIC:
+        one(t['a'])
+    return out
+
+
+def prune_triggers(L2, objects, kept_groups, ptrig, otrig, strig):
+    """(lite) The position and spawned triggers without the ones that only change what was left out: moves,
+    turns, follows, fades and pulses of groups no kept object is in (nor anything kept moves around), colours
+    and pulses of channels nothing kept is painted with. Every other kind stays."""
+    styles = {v: k for k, v in L2.final_styles.items()}
+    chans = set(L2.cmap[k] for k in range(len(SPECIAL_CH)))
+    for o in objects:
+        main, detail = styles[o['paint']][:2]
+        chans.update(c for c in (main, detail) if c >= 0)
+    groups = set(kept_groups)
+    alltrig = [r[4] for r in ptrig + otrig + strig]
+    G1 = lambda v: {v - 1} if v else set()       # fields holding a dense group + 1 (0: none)
+
+    def keep(t):
+        k = t['kind']
+        if k in (TR_MOVE, TR_ALPHA):
+            return t['target'] in groups
+        if k in (TR_ROTATE, TR_FOLLOW):
+            return t['target'] - 1 in groups
+        if k == TR_PULSE:
+            return t['target'] in (groups if t['flags'] & 1 else chans)
+        if k == TR_COLOR:
+            return t['target'] in chans
+        return True
+
+    while True:
+        n = (len(groups), len(chans))
+        for t in alltrig:
+            k = t['kind']
+            if k == TR_SPAWN:
+                for a, b in t['remap']:          # a spawned trigger of group a acts on group b
+                    if b - 1 in groups:
+                        groups.add(a - 1)
+            if not keep(t):
+                continue
+            if k == TR_MOVE and t['flags'] & 4:
+                groups |= G1(t['to']) | G1(t['centre'])
+            elif k == TR_ROTATE:
+                groups |= G1(t['centre'])
+            elif k == TR_FOLLOW:
+                groups |= G1(t['follow'])
+            elif k == TR_CAMERA and t['cam'] == CAM_STATIC:
+                groups |= G1(t['a'])
+            if k in (TR_COLOR, TR_PULSE) and t['flags'] & 64:
+                chans.add(t['copy'])
+        for c in list(chans):                    # a channel that copies another (or an HSV one) needs it
+            if 0 <= c < len(L2.rows) and L2.rows[c][5] != NOCOPY:
+                chans.add(L2.rows[c][5])
+        if (len(groups), len(chans)) == n:
+            break
+    return [r for r in ptrig if keep(r[4])], [r for r in strig if keep(r[4])]
 
 
 def compile_trigger(L2, gid, d, extra=False):
@@ -903,7 +1035,56 @@ def c_ident(spr):
     return 'SPR_' + ''.join(ch.upper() if ch.isalnum() else '_' for ch in spr)
 
 
-def emit_objdefs():
+def objdef_tables(ntypes, with_parts):
+    """tile_prog_data/off, objdefs and objparts for types 1..ntypes; with_parts: the types that keep their
+    parts (None: all), the others draw nothing"""
+    c = []
+    keep = lambda t: with_parts is None or t in with_parts
+    used = [n for t, o in enumerate(od.OBJECTS[:ntypes], 1) if keep(t) for (spr, *_r) in o[7] if spr.startswith('prog:')
+            for n in [spr[5:]]]
+    # tile programs (index 0 = none), read up to their end: one the same as another's end shares it
+    prog_index, progs = {}, []
+    for pname, ops in od.TILE_PROGS.items():
+        if with_parts is not None and pname not in used:
+            continue
+        prog_index[pname] = len(progs) + 1
+        progs.append(od.encode_prog(ops))
+    prog_bytes, prog_off = share(progs)
+    prog_off = [prog_off[0] if prog_off else 0] + prog_off
+    c.append('const uint8_t tile_prog_data[%d] = {%s};' % (max(1, len(prog_bytes)), ','.join(str(b) for b in prog_bytes) or '0'))
+    c.append('const uint16_t tile_prog_off[%d] = {%s};' % (len(prog_off), ','.join(str(v) for v in prog_off)))
+    c += ['const ObjDef objdefs[OT_COUNT] = {', '  {0,0,0,0,0,0,0,0,0,0,0,0,0},']
+    assert len(od.SP) <= 64 and len(od.ANIM) <= 16 and max(len(o[7]) for o in od.OBJECTS) < 16, 'ObjDef bit fields'
+    parts_out = []
+    for t, o in enumerate(od.OBJECTS[:ntypes], 1):
+        name, ids, hit, w, hh, sp, edy, parts = o[:8]
+        extra = o[8] if len(o) > 8 else {}
+        first = len(parts_out) if keep(t) else 0
+        for (spr, dx, dy, layer, ct, fl) in (parts if keep(t) else []):
+            dx4, dy4 = int(round(dx * 4)), int(round(dy * 4))
+            assert -128 <= dx4 <= 127 and -128 <= dy4 <= 127, f'{name}: part offset too large for int8'
+            if spr.startswith('prog:'):
+                parts_out.append('{-1,%d,%d,LAYER_%s,CT_%s,%d,%d}' % (dx4, dy4, layer, ct, fl, prog_index[spr[5:]]))
+            else:
+                parts_out.append('{%s,%d,%d,LAYER_%s,CT_%s,%d,0}' % (c_ident(spr), dx4, dy4, layer, ct, fl))
+        ct0 = next((p[4] for p in parts if p[4] in CT_DEFAULT_CH), 'OBJ')
+        dbase = SPECIAL_CH.index(extra.get('base', CT_DEFAULT_CH[ct0]))
+        ddetail = SPECIAL_CH.index(extra.get('detail', 1))
+        c.append('  {%d,%d,%d,%d,%d,SP_%s,%d,%d,SHAPE_%s,%d,%d,%d,%d},' % (
+            ids[0] if ids else 0, int(round(w * 10)), int(round(hh * 10)), first, hit, sp, edy,
+            len(parts) if keep(t) else 0,
+            extra.get('shape', 'BOX'), od.ANIM[extra.get('anim', 'NONE')], dbase, ddetail, int(round(extra.get('hx', 0) * 2))))
+    c.append('};')
+    c.append('const ObjPart objparts[%d] = {' % max(1, len(parts_out)))
+    for i in range(0, len(parts_out), 4):
+        c.append('  ' + ','.join(parts_out[i:i + 4]) + ',')
+    if not parts_out:
+        c.append('  {0,0,0,0,0,0,0},')
+    c.append('};')
+    return c
+
+
+def emit_objdefs(lite_types):
     h = ['/* Generated by tools/levels.py. Do not edit. */', '#ifndef NUMDASH_OBJDEFS_H', '#define NUMDASH_OBJDEFS_H',
          '#include <stdint.h>', 'enum {', '  OT_NONE = 0,']
     for i, o in enumerate(od.OBJECTS):
@@ -932,8 +1113,8 @@ def emit_objdefs():
     h.append('enum { EV_COLOR = 1, EV_FADE = 2, EV_TRAIL = 3 };')
     h.append('typedef struct { int16_t sprite; int8_t dx4, dy4; uint8_t layer, ctype, flags; uint16_t prog; } ObjPart;')
     h.append('/* dbase, ddetail: default colour channels (dense index, see level.h); hx2: hitbox x offset in half units */')
-    h.append('typedef struct { uint16_t gd_id; uint8_t hit, special; uint16_t w10, h10; int8_t editor_dy; uint8_t nparts;'
-             ' uint16_t part0; uint8_t shape, anim, dbase, ddetail; int8_t hx2; } ObjDef;')
+    h.append('typedef struct { uint16_t gd_id, w10, h10, part0; uint8_t hit : 2, special : 6; int8_t editor_dy;'
+             ' uint8_t nparts : 4, shape : 4; uint8_t anim : 4, dbase : 4; uint8_t ddetail; int8_t hx2; } ObjDef;')
     h.append('extern const ObjDef objdefs[OT_COUNT];')
     h.append('extern const ObjPart objparts[];')
     h.append('#define OBJ_PART(d, k) (&objparts[(d)->part0 + (k)])')
@@ -943,59 +1124,41 @@ def emit_objdefs():
     (ROOT / 'src/objdefs.h').write_text('\n'.join(h) + '\n')
 
     c = ['/* Generated by tools/levels.py. Do not edit. */', '#include "objdefs.h"', '#include "assets_lv.h"']
-    # tile programs (index 0 = none), read up to their end: one the same as another's end shares it
-    prog_index, progs = {}, []
-    for pname, ops in od.TILE_PROGS.items():
-        prog_index[pname] = len(progs) + 1
-        progs.append(od.encode_prog(ops))
-    # (NumPlay's NumDash leaves out Meltdown's and SubZero's, the last ones)
-    nbase = len(progs) - (len(od.objdefs_dl.PROGS) - od.N_PROGS_BASE)
-    for k, sel in enumerate((progs, progs[:nbase])):
-        c.append(('#if ND_EXTRA_LEVELS', '#else')[k])
-        prog_bytes, prog_off = share(sel)
-        prog_off = [prog_off[0] if prog_off else 0] + prog_off
-        c.append('const uint8_t tile_prog_data[%d] = {%s};' % (max(1, len(prog_bytes)), ','.join(str(b) for b in prog_bytes) or '0'))
-        c.append('const uint16_t tile_prog_off[%d] = {%s};' % (len(prog_off), ','.join(str(v) for v in prog_off)))
-    c.append('#endif')
-    c += ['const ObjDef objdefs[OT_COUNT] = {', '  {0,0,0,0,0,0,0,0,0,0,0,0,0},']
-    parts_out = []
-    base_parts = 0
-    for t, o in enumerate(od.OBJECTS, 1):
-        if t == od.EXTRA_FIRST:
-            c.append('#if ND_EXTRA_LEVELS')
-            base_parts = len(parts_out)
-        name, ids, hit, w, hh, sp, edy, parts = o[:8]
-        extra = o[8] if len(o) > 8 else {}
-        first = len(parts_out)
-        for (spr, dx, dy, layer, ct, fl) in parts:
-            dx4, dy4 = int(round(dx * 4)), int(round(dy * 4))
-            assert -128 <= dx4 <= 127 and -128 <= dy4 <= 127, f'{name}: part offset too large for int8'
-            if spr.startswith('prog:'):
-                parts_out.append('{-1,%d,%d,LAYER_%s,CT_%s,%d,%d}' % (dx4, dy4, layer, ct, fl, prog_index[spr[5:]]))
-            else:
-                parts_out.append('{%s,%d,%d,LAYER_%s,CT_%s,%d,0}' % (c_ident(spr), dx4, dy4, layer, ct, fl))
-        ct0 = next((p[4] for p in parts if p[4] in CT_DEFAULT_CH), 'OBJ')
-        dbase = SPECIAL_CH.index(extra.get('base', CT_DEFAULT_CH[ct0]))
-        ddetail = SPECIAL_CH.index(extra.get('detail', 1))
-        c.append('  {%d,%d,SP_%s,%d,%d,%d,%d,%d,SHAPE_%s,%d,%d,%d,%d},' % (
-            ids[0] if ids else 0, hit, sp, int(round(w * 10)), int(round(hh * 10)), edy, len(parts), first,
-            extra.get('shape', 'BOX'), od.ANIM[extra.get('anim', 'NONE')], dbase, ddetail, int(round(extra.get('hx', 0) * 2))))
-    c.append('#endif')
-    c.append('};')
-    c.append('const ObjPart objparts[] = {')
-    for i in range(0, base_parts, 4):
-        c.append('  ' + ','.join(parts_out[i:min(i + 4, base_parts)]) + ',')
+    # NumDash.nwa: every type and tile program. NumPlay's NumDash: the types before Meltdown's and SubZero's,
+    # with parts only for those its levels, the editor and custom levels can show, and their programs.
     c.append('#if ND_EXTRA_LEVELS')
-    for i in range(base_parts, len(parts_out), 4):
-        c.append('  ' + ','.join(parts_out[i:i + 4]) + ',')
+    c += objdef_tables(len(od.OBJECTS), None)
+    c.append('#else')
+    c += objdef_tables(od.EXTRA_FIRST - 1, lite_types)
     c.append('#endif')
-    c.append('};')
     c.append('const uint8_t editor_types[EDITOR_TYPES] = {' + ','.join('OT_' + n for n in od.EDITOR) + '};')
     (ROOT / 'src/objdefs.c').write_text('\n'.join(c) + '\n')
 
 
+def compile_level(i):
+    fname = LEVELS[i][0]
+    path = ROOT / 'levels/reference' / (fname + '.gmd')
+    if i < LEGACY:
+        return compile_legacy(path, lite=i < BASE)
+    if i >= BASE:
+        return compile_new(path, True)
+    first = compile_new(path, False, lite=True)
+    return compile_new(path, False, lite=True, restrict=first[0]['_restrict'])
+
+
 def main():
-    emit_objdefs()
+    compiled = [compile_level(i) for i in range(len(LEVELS))]
+    # what NumPlay's NumDash draws: its levels' types, the editor's, and the gameplay ones a custom level may
+    # hold (a custom level's decoration of other types is not drawn)
+    lite_types = {o['t'] for c in compiled[:BASE] for o in c[2]} | {od.INDEX[n] for n in od.EDITOR} | \
+        {t for t in range(1, od.LOBJ_TYPES) if od.OBJECTS[t - 1][2] != od.NONE}
+    emit_objdefs(lite_types)
+    lite_parts = [p for t in sorted(lite_types) for p in od.OBJECTS[t - 1][7]]
+    (ROOT / 'levels/lite.json').write_text(json.dumps({
+        'types': sorted(lite_types),
+        'sprites': sorted({c_ident(p[0]) for p in lite_parts if not p[0].startswith('prog:')}),
+        'random3': sorted({c_ident(p[0]) for p in lite_parts if p[5] & od.F_RANDOM3}),
+        'coin': sorted({c_ident(p[0]) for p in lite_parts if p[5] & od.F_COIN})}, indent=1) + '\n')
     out = ['/* Generated by tools/levels.py from levels/reference. Do not edit. */', '#include "level.h"',
            '#if ND_EXTRA_LEVELS', '#define NO_TEXTS ,NULL,0', '#else', '#define NO_TEXTS', '#endif']
     table, manifest = [], []
@@ -1009,10 +1172,10 @@ def main():
         path = ROOT / 'levels/reference' / (fname + '.gmd')
         legacy = i < LEGACY
         if legacy:
-            header, colors, objects, events, skipped = compile_legacy(path)
+            header, colors, objects, events, skipped = compiled[i]
             L2 = None
         else:
-            header, colors, objects, events, skipped, L2, trig, touch, npos, tinfo = compile_new(path, i >= BASE)
+            header, colors, objects, events, skipped, L2, trig, touch, npos, tinfo = compiled[i]
             hdr_raw = decode_header_raw(path)
         chunks = cut_chunks(objects, legacy)
         blob = bytearray()
@@ -1037,8 +1200,11 @@ def main():
             for k, o in enumerate(exp):
                 if o['t'] == od.INDEX['COIN']:
                     coins.append(base + k)
-            rows.append('{%d,%d,%d,%.1ff,%.1ff,%.1ff,%.1ff,%d,%d,%d,%d,%d}' % (len(blob), base, xq0, x0, x1, y0, y1, len(z), len(exp), nrec, rmax,
-                                                                   1 if legacy else 0))
+            # (LChunk: y in whole units, rounded outwards; 16-bit counts)
+            y0, y1 = max(-32767, min(32767, math.floor(y0))), max(-32767, min(32767, math.ceil(y1)))
+            assert base + len(exp) < 65536 and rmax < 65536 and len(z) < 65536
+            rows.append('{%d,%d,%.1ff,%.1ff,%d,%d,%d,%d,%d,%d,%d,%d}' % (len(blob), xq0, x0, x1, y0, y1,
+                                                                   base, len(z), len(exp), nrec, rmax, 1 if legacy else 0))
             boxes.append((x0, x1, y0, y1, len(exp)))
             blob += z
             base += len(exp)
@@ -1060,7 +1226,7 @@ def main():
                 need = max(need, n)
         for k in range(0 if i < BASE else 1, 2):
             max_window[k] = max(max_window[k], need)
-        last_x = max(o['x'] for o in objects) // Q
+        last_x = max([o['x'] for o in objects] + [header.get('_last_x', 0)]) // Q
         assert max(o['x'] for o in objects) * 32 // Q + 2048 * 32 < 1 << 21, 'level too long for RObj x'
         end_x = last_x + 330
         wall_x = int(round(end_x / 30.0)) * 30

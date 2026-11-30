@@ -1,5 +1,6 @@
 /* Main loop: fixed 240 Hz physics, one rendered frame per loop iteration,
- * drawn in horizontal strips straight to the LCD. */
+ * drawn in horizontal strips straight to the LCD, at most 40 frames a second
+ * (30 in the menus) on the calculator. */
 #include "app.h"
 #if PLATFORM_DEVICE
 #include <eadk.h>
@@ -24,7 +25,7 @@ int main(int argc, char **argv) {
   platform_begin();
 #endif
   app_init();
-  uint32_t prev = platform_millis(), acc = 0, fps_start = prev, frames = 0, pending = 0, render_ms = 30;
+  uint32_t prev = platform_millis(), acc = 0, fps_start = prev, frames = 0, pending = 0;
   while (app.running) {
     uint32_t now = platform_millis(), elapsed = now - prev;
     prev = now;
@@ -44,16 +45,17 @@ int main(int argc, char **argv) {
     }
     if (!app.running) break;
     app_frame(elapsed / 1000.0f);
-    /* Sync to the LCD refresh when a frame fits comfortably in it. */
-    platform_frame_begin(render_ms < 22);
-    uint32_t t0 = platform_millis();
+    platform_frame_begin(false);
     for (int s = 0; s < STRIPS; s++) {
       gfx_begin_strip(s);
       app_draw();
       platform_strip(s * STRIP_H, STRIP_H, gfx_strip);
     }
     platform_frame_end();
-    render_ms = (render_ms * 3 + (platform_millis() - t0)) / 4;
+#if PLATFORM_DEVICE
+    /* battery: 40 frames a second at most while playing, 30 in the menus, the time left slept */
+    platform_pace(app.screen == SCR_PLAY && !app.paused ? 25 : 33);
+#endif
     frames++;
     perf_frames++;
     if (now - fps_start >= 1000) {

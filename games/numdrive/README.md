@@ -4,7 +4,7 @@
 
 NumDrive is a Drive Mad style driving game for the NumWorks N0120 calculator.
 
-157 levels of cars, physics puzzles, bridges and water, in a 240 KB app.
+37 levels of cars, physics puzzles, bridges and water, in a 120 KB app (the first 37 of the 157 Drive Mad levels it plays: the data is made by `tools/pack.py`, then cut and LZMA-compressed by `tools/shrink.py --levels 37`).
 
 <p align="center">
   <img src="docs/shot1.png" width="320"> <img src="docs/shot2.png" width="320">

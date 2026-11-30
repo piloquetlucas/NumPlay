@@ -330,7 +330,7 @@ void gfx_triangle(int x0, int y0, int x1, int y1, int x2, int y2, color_t c, uns
 typedef struct {
   const Sprite *s;
   const uint8_t *data;
-  int stride;
+  int stride, fmt, half;
   uint16_t col[16];
   uint8_t a32[16];
 } Sampler;
@@ -340,24 +340,35 @@ static void sampler_init(Sampler *sm, int spr, color_t tint, unsigned alpha) {
   bool lv = spr >= SPR_COUNT;
   sm->s = s;
   sm->data = (lv ? sprite_blob_lv : sprite_blob) + s->off;
-  sm->stride = s->fmt == 1 ? s->w : (s->w + 1) / 2;
+#if SPR_PAL4_ONLY
+  const int fmt = FMT_PAL4;
+#else
+  const int fmt = s->fmt & FMT_MASK;
+#endif
+  sm->fmt = fmt;
+  sm->half = (s->fmt & FMT_HALF) ? 1 : 0;
+  int pw = (s->w + sm->half) >> sm->half;   /* the stored width */
+  sm->stride = fmt == FMT_LA44 ? pw : (pw + 1) / 2;
   unsigned al = alpha > 256 ? 256 : alpha;
   for (int k = 0; k < 16; k++) {
-    if (s->fmt == 2) {
+    if (fmt == FMT_PAL4) {
       sm->col[k] = (lv ? sprite_pal_rgb_lv : sprite_pal_rgb)[s->pal][k];
       if (tint != 0xffff) sm->col[k] = rgb(c_r(sm->col[k]) * c_r(tint) / 255, c_g(sm->col[k]) * c_g(tint) / 255, c_b(sm->col[k]) * c_b(tint) / 255);
-      sm->a32[k] = (uint8_t)(((lv ? sprite_pal_a_lv : sprite_pal_a)[s->pal][k] * al * 32 + 15 * 128) / (15 * 256));
+      unsigned pa = ((lv ? sprite_pal_a_lv : sprite_pal_a)[s->pal][k >> 1] >> ((k & 1) * 4)) & 15;
+      sm->a32[k] = (uint8_t)((pa * al * 32 + 15 * 128) / (15 * 256));
     } else {
-      sm->col[k] = s->fmt == 1 ? c_scale(tint, (unsigned)(k * 256 / 15)) : tint;
+      sm->col[k] = fmt == FMT_LA44 ? c_scale(tint, (unsigned)(k * 256 / 15)) : tint;
       sm->a32[k] = (uint8_t)((k * al * 32 + 15 * 128) / (15 * 256));
     }
   }
 }
 /* Returns colour and alpha (0..32) of source texel (u, v). */
 static inline unsigned sample(const Sampler *sm, int u, int v, uint16_t *c) {
+  u >>= sm->half;
+  v >>= sm->half;
   const uint8_t *row = sm->data + v * sm->stride;
   unsigned idx;
-  if (sm->s->fmt == 1) {
+  if (sm->fmt == FMT_LA44) {
     uint8_t b = row[u];
     *c = sm->col[b >> 4];
     return sm->a32[b & 15];
@@ -539,7 +550,13 @@ void gfx_sprite_ex(int spr, int x16, int y16, int ang16, int scale256, int flips
   float u0 = ax - .5f, v0 = ay - .5f;
   if (flips & XF_FLIPX) { dudx = -dudx; dudy = -dudy; if (!(flips & XF_ANCHOR)) u0 = w - 1 - u0; }
   if (flips & XF_FLIPY) { dvdx = -dvdx; dvdy = -dvdy; if (!(flips & XF_ANCHOR)) v0 = h - 1 - v0; }
-  const int W = s->w, H = s->h;
+  int W = s->w, H = s->h;
+  if (s->fmt & FMT_HALF) {
+    /* stored at half size: the picture's texel u is the stored texel u / 2 - 1/4 */
+    dudx *= .5f; dvdx *= .5f; dudy *= .5f; dvdy *= .5f;
+    u0 = u0 * .5f - .25f; v0 = v0 * .5f - .25f;
+    W = (W + 1) >> 1; H = (H + 1) >> 1;
+  }
   const int32_t sdu = (int32_t)(dudx * 65536), sdv = (int32_t)(dvdx * 65536);
   const unsigned al = alpha > 256 ? 256 : alpha;
   for (int j = by; j < by + bh; j++) {
@@ -561,13 +578,16 @@ void gfx_sprite_ex(int spr, int x16, int y16, int ang16, int scale256, int flips
     uint16_t *p = pix(bx + i0, j);
     int n = i1 - i0;
     bool add = mode == BLEND_ADD;
-    if (s->fmt == 0) {
+#if !SPR_PAL4_ONLY
+    if (sm.fmt == FMT_A4) {
       if (add) ex_span(p, n, u, v, sdu, sdv, &sm, W, H, al, 0, BLEND_ADD);
       else ex_span(p, n, u, v, sdu, sdv, &sm, W, H, al, 0, BLEND_NORMAL);
-    } else if (s->fmt == 1) {
+    } else if (sm.fmt == FMT_LA44) {
       if (add) ex_span(p, n, u, v, sdu, sdv, &sm, W, H, al, 1, BLEND_ADD);
       else ex_span(p, n, u, v, sdu, sdv, &sm, W, H, al, 1, BLEND_NORMAL);
-    } else {
+    } else
+#endif
+    {
       if (add) ex_span(p, n, u, v, sdu, sdv, &sm, W, H, al, 2, BLEND_ADD);
       else ex_span(p, n, u, v, sdu, sdv, &sm, W, H, al, 2, BLEND_NORMAL);
     }
@@ -631,15 +651,15 @@ static const Sprite *x_glyph(const Font *f, int acc, const Sprite *b, uint32_t c
   if (cp) {
     int s = x_scale(f);
     np_xdraw(cp, 0, 0, s, x_plot, 0);
-    x_spr.w = x_spr.h = (uint16_t)(12 * s);
-    x_spr.ax = 0, x_spr.ay = (int16_t)((f->cap + 12 * s + 1) / 2);
+    x_spr.w = x_spr.h = (uint8_t)(12 * s);
+    x_spr.ax = 0, x_spr.ay = (int8_t)((f->cap + 12 * s + 1) / 2);
   } else {
     int k = x_k(f);
     np_accent(acc, 0, 0, k, x_plot, 0);
-    x_spr.w = (uint16_t)(5 * k), x_spr.h = (uint16_t)(2 * k);
-    x_spr.ax = (int16_t)(b->ax - (b->w - 5 * k) / 2);
+    x_spr.w = (uint8_t)(5 * k), x_spr.h = (uint8_t)(2 * k);
+    x_spr.ax = (int8_t)(b->ax - (b->w - 5 * k) / 2);
     /* k pixels over the capital; a cedilla under its outline */
-    x_spr.ay = (int16_t)(acc == NP_ACC_CEDIL ? -f->outline : f->cap + 3 * k);
+    x_spr.ay = (int8_t)(acc == NP_ACC_CEDIL ? -f->outline : f->cap + 3 * k);
   }
   return &x_spr;
 }
@@ -717,7 +737,9 @@ static void glyph_rows(const Sprite *s, int r, int ew, int eh, int k0, int k1) {
   if (k0 < 0) k0 = 0;
   if (k1 > eh) k1 = eh;
   const uint8_t *data = sprite_blob + s->off;
-  int stride = (s->w + 1) / 2;
+  /* (a glyph stored at half size, FMT_HALF: its in-between pixels are the means of their neighbours) */
+  int half = (s->fmt & FMT_HALF) ? 1 : 0, pw = (s->w + half) >> half, ph = (s->h + half) >> half;
+  int stride = (pw + 1) / 2;
   int c0 = k0 - r < 0 ? 0 : k0 - r, c1 = k1 + r > eh ? eh : k1 + r;
   for (int k = c0; k < c1; k++) {
     uint8_t *row = g_cov[k];
@@ -729,7 +751,14 @@ static void glyph_rows(const Sprite *s, int r, int ew, int eh, int k0, int k1) {
         for (int u = 0; u < s->w; u++) row[u + r] = x_rows[v] >> u & 1 ? 15 : 0;
       } else
 #endif
-      {
+      if (half) {
+        int v0 = v >> 1, v1 = (v & 1) && v0 + 1 < ph ? v0 + 1 : v0;
+        const uint8_t *a = data + v0 * stride, *b = data + v1 * stride;
+        uint8_t sum[GB_W / 2 + 1]; /* the two stored rows added */
+        for (int p = 0; p < pw; p++) sum[p] = (uint8_t)(((a[p >> 1] >> ((p & 1) * 4)) & 15) + ((b[p >> 1] >> ((p & 1) * 4)) & 15));
+        sum[pw] = sum[pw - 1];
+        for (int u = 0; u < s->w; u++) row[u + r] = (uint8_t)((sum[u >> 1] + sum[(u + 1) >> 1] + 2) >> 2);
+      } else {
         const uint8_t *src = data + v * stride;
         for (int u = 0; u < s->w; u++) row[u + r] = (u & 1) ? src[u >> 1] >> 4 : src[u >> 1] & 15;
       }

@@ -85,6 +85,7 @@ The **?** button on the main menu shows these again. For the level editor, **KEY
 - **There is no music.** NumWorks calculators have no speaker. Objects still pulse to the beat of each song.
 - **Your old progress is kept.** If you played an older version of NumDash, your progress on the first four levels and your custom levels carry over.
 - **The Meltdown and SubZero levels are only in NumDash.nwa.** NumDash inside NumPlay has the first twelve. Both read the same save.
+- **The twelve main levels come without their decoration**, in both: every block, spike, saw, orb, pad, portal, coin, trigger and colour change is there (blocks the decoration used to cover are drawn), but not the background art, glows and pixel art, so NumDash fits in NumPlay. NumDash inside NumPlay also draws most sprites and its two big fonts from half-size pictures (`tools/lite_assets.py`), a little more pixelated.
 - **It won't mess with your other files.** NumDash saves into a few small files of its own and never touches your Python scripts or anything else.
 - NumDash is a free fan project, inspired by Geometry Dash, Geometry Dash Meltdown and Geometry Dash SubZero and not affiliated with RobTop Games. All the graphics were redrawn from scratch to look like the game.
 

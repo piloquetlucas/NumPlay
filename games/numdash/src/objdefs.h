@@ -533,7 +533,7 @@ extern const uint16_t tile_prog_off[];
 enum { EV_COLOR = 1, EV_FADE = 2, EV_TRAIL = 3 };
 typedef struct { int16_t sprite; int8_t dx4, dy4; uint8_t layer, ctype, flags; uint16_t prog; } ObjPart;
 /* dbase, ddetail: default colour channels (dense index, see level.h); hx2: hitbox x offset in half units */
-typedef struct { uint16_t gd_id; uint8_t hit, special; uint16_t w10, h10; int8_t editor_dy; uint8_t nparts; uint16_t part0; uint8_t shape, anim, dbase, ddetail; int8_t hx2; } ObjDef;
+typedef struct { uint16_t gd_id, w10, h10, part0; uint8_t hit : 2, special : 6; int8_t editor_dy; uint8_t nparts : 4, shape : 4; uint8_t anim : 4, dbase : 4; uint8_t ddetail; int8_t hx2; } ObjDef;
 extern const ObjDef objdefs[OT_COUNT];
 extern const ObjPart objparts[];
 #define OBJ_PART(d, k) (&objparts[(d)->part0 + (k)])

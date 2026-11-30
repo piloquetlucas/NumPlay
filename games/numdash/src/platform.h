@@ -26,6 +26,9 @@ uint32_t platform_random(void);
 void platform_frame_begin(bool vsync);
 void platform_strip(int y, int h, const uint16_t *pixels);
 void platform_frame_end(void);
+/* The calculator, after a frame: sleeps what is left of period_ms since the previous call (battery), longer
+ * (up to 50 ms, woken by a key) while the screen does not change. */
+void platform_pace(unsigned period_ms);
 
 /* Epsilon's record file system (magic words excluded), or NULL. Writes go
  * through save.c's move-safe helpers; commit persists them where needed. */

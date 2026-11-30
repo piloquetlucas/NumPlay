@@ -16,18 +16,21 @@ FULL_OBJECTS = $(patsubst src/%.c,build/arm-full/%.o,$(DEVICE_SOURCES))
 HEADERS = $(wildcard src/*.h) ../common/np_text.h
 ARM_FLAGS = -std=c11 -Os -fno-math-errno $(WARN) -ffunction-sections -fdata-sections -flto -fno-fat-lto-objects -fwhole-program -fvisibility=internal $(shell $(NWLINK) eadk-cflags-device 2>/dev/null)
 ARM_LINK = -Wl,--relocatable -nostartfiles --specs=nano.specs -Wl,--gc-sections -Wl,-e,main -Wl,-u,eadk_app_name -Wl,-u,eadk_app_icon -Wl,-u,eadk_api_level -flinker-output=nolto-rel
-.PHONY: all build simulator test check clean levels assets run epsilon-app
+.PHONY: all build simulator test check clean levels assets run epsilon-app np-app
 all: build
 build: build/numdash.nwa
 node_modules/nwlink/bin/nwlink: package.json package-lock.json
 	npm ci
 	touch $@
-# Regenerates the level data and artwork (needs Python 3 with numpy and Pillow).
+# Regenerates the level data and artwork (needs Python 3 with numpy and Pillow). NumPlay's NumDash's
+# smaller artwork (tools/lite_assets.py) follows from both: the sprites its levels (levels/lite.json) use.
 levels:
 	$(PYTHON) tools/levels.py
+	$(PYTHON) tools/lite_assets.py
 assets:
 	$(PYTHON) tools/assets.py
 	$(PYTHON) tools/assets_lv.py
+	$(PYTHON) tools/lite_assets.py
 build/.stamp:
 	mkdir -p build
 	touch $@
@@ -41,6 +44,10 @@ build/arm-full/%.o: src/%.c $(HEADERS) node_modules/nwlink/bin/nwlink | build/.s
 	$(ARM_CC) $(ARM_FLAGS) $(EXTRA) -c $< -o $@
 build/numdash.nwa: $(FULL_OBJECTS) build/icon.o | build/.stamp
 	$(ARM_CC) $(ARM_FLAGS) $(EXTRA) $(ARM_LINK) $(FULL_OBJECTS) build/icon.o -lm -o $@
+# NumPlay's NumDash (the module's code and data) as an app of its own, to try it in ../../tools/emu.py
+np-app: build/numdash-np.nwa
+build/numdash-np.nwa: $(DEVICE_OBJECTS) build/icon.o | build/.stamp
+	$(ARM_CC) $(ARM_FLAGS) $(ARM_LINK) $(DEVICE_OBJECTS) build/icon.o -lm -o $@
 check: build/numdash.nwa
 	$(NWLINK) nwa-bin $< build/numdash.bin
 simulator: build/numdash-sim
@@ -57,6 +64,8 @@ test: build/tests build/tests12
 	@for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do ./build/tests --replay $$((i-1)) tests/replays/level$$i.txt || exit 1; done
 	./build/tests --monkey 1 60000
 	./build/tests --monkey 2 60000
+	@for i in 1 2 3 4 5 6 7 8 9 10 11 12; do ./build/tests12 --replay $$((i-1)) tests/replays/level$$i.txt || exit 1; done
+	./build/tests12 --monkey 3 60000
 run: simulator
 	./build/numdash-sim
 # Native module for the official Epsilon simulator (nwlink >= 0.0.19).
@@ -84,4 +93,4 @@ build/sim-module.o: $(COMMON) src/platform_eadk.c src/main.c $(HEADERS) node_mod
 PORT_ID = numdash
 PORT_NAME = NumDash
 PORT_SRC = src/game.c src/trig.c src/level.c src/inflate.c src/leveldata.c src/objdefs.c src/assets.c src/assets_lv.c src/gfx.c src/scene.c src/fx.c src/save.c src/ui.c src/app.c src/menu.c src/play.c src/editor.c src/platform_eadk.c src/main.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

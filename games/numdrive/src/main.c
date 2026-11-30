@@ -117,6 +117,21 @@ int main(int argc, char **argv) {
   render_set_buffer(strip);
   plat_begin();
   if (!world_init()) return plat_end(1);
+#ifdef HOST
+  if (getenv("ND_PACKDUMP")) { /* host/check.py: every record of the pack, as the game decodes it (u32 size, bytes) */
+    FILE *f = fopen(getenv("ND_PACKDUMP"), "wb");
+    for (int r = 0; f && r < pack_records(); r++) {
+      uint32_t n = pack_rawsize(r);
+      uint8_t *b = malloc(n + 1);
+      if (!b || pack_load(r, b, n) != (int)n) return 1;
+      fwrite(&n, 4, 1, f);
+      fwrite(b, 1, n, f);
+      free(b);
+    }
+    if (f) fclose(f);
+    return 0;
+  }
+#endif
   save_load();
   int lvl = progress.last < nlevels ? progress.last : 0;
 #ifdef HOST
@@ -131,31 +146,36 @@ int main(int argc, char **argv) {
   bool dirty = true, qyes = false;
   uint64_t prev = 0;
   uint32_t last = plat_millis();
-  int acc = 0, max_steps = plat_slow() ? 6 : 3;
+  int acc = 0, max_steps = plat_slow() ? 6 : 4;
+  uint32_t frame_no = 0;
   for (;;) {
     uint64_t k = plat_keys();
     uint64_t hit = k & ~prev;
     prev = k;
     if (k & (KEY(K_HOME) | KEY(K_ONOFF))) break;
-    /* frame pacing: fixed 60 Hz simulation, catching up when rendering is slow */
+    /* frame pacing: fixed 60 Hz simulation drawn at 30 frames a second (two steps a frame), catching up when
+     * rendering is slow; the time left in a frame is slept (menus and cards too: they poll the keys at 30 Hz) */
     int steps = 1;
 #ifndef HOST
-    uint32_t now = plat_millis();
-    if (now - last < 16) {
-      plat_sleep((int)(16 - (now - last)));
+    uint32_t now = plat_millis(), period = 33 + (++frame_no % 3 == 0); /* 100 ms every 3 frames */
+    if (now - last < period) {
+      plat_sleep((int)(period - (now - last)));
       now = plat_millis();
     }
     acc += (int)(now - last) * 3;
     last = now;
-    steps = acc / 50;
+    /* (rounded, the remainder kept either way: a steady two steps a frame, not 1, 2, 3 in turn) */
+    steps = (acc + 25) / 50;
     if (steps < 1) steps = 1;
     /* (an N0110 or N0115 draws fewer frames: more steps each, so the game keeps its speed) */
-    if (steps > max_steps) steps = max_steps, acc = 0;
+    if (steps > max_steps) steps = max_steps, acc = steps * 50;
     acc -= steps * 50;
-    if (acc < 0) acc = 0;
+    if (acc < -50) acc = -50;
 #else
     (void)last;
     (void)acc;
+    (void)max_steps;
+    (void)frame_no;
 #endif
     if (state == ST_PLAY) {
       if (hit & (KEY(K_BACK) | KEY(K_OK))) {

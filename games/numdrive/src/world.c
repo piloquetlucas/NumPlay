@@ -2,7 +2,7 @@
 #include <string.h>
 #define ARENA_IMPL
 #include "world.h"
-#include "inflate.h"
+#include "lzma.h"
 #include "ops.h"
 #ifdef HOST
 #include <stdio.h>
@@ -149,25 +149,38 @@ static float rdf(const uint8_t *p) {
   return f;
 }
 
+/* The pack (tools/shrink.py): "NDM2", u16 records, u16 chunks, (chunks + 1) x u32 chunk offsets, then per
+ * record u8 chunk (0xFF: stored as is), u16 offset (in the chunk's decoded bytes or in the pack), u16 size.
+ * A chunk is one raw LZMA stream of several records. */
 int pack_records(void) { return rd16(pack_data + 4); }
-static uint32_t pack_size_word(int rec) {
-  int n = pack_records();
-  return rd32(pack_data + 6 + 4 * (n + 1) + 4 * rec);
-}
-uint32_t pack_rawsize(int rec) { return pack_size_word(rec) & 0x7FFFFFFFu; }
+static const uint8_t *pack_ent(int rec) { return pack_data + 8 + 4 * (rd16(pack_data + 6) + 1) + 5 * rec; }
+uint32_t pack_rawsize(int rec) { return rd16(pack_ent(rec) + 3); }
 /* records stored uncompressed are used in place (no RAM copy) */
 static const uint8_t *pack_inplace(int rec) {
-  return (pack_size_word(rec) & 0x80000000u) ? pack_data + rd32(pack_data + 6 + 4 * rec) : 0;
+  const uint8_t *e = pack_ent(rec);
+  return e[0] == 0xFF ? pack_data + rd16(e + 1) : 0;
 }
 int pack_load(int rec, uint8_t *dst, uint32_t cap) {
-  const uint8_t *o = pack_data + 6 + 4 * rec;
-  uint32_t a = rd32(o), b = rd32(o + 4), n = pack_rawsize(rec);
+  const uint8_t *e = pack_ent(rec);
+  uint32_t off = rd16(e + 1), n = rd16(e + 3);
   if (n > cap) return -1;
-  if (pack_inplace(rec)) {
-    memcpy(dst, pack_data + a, n);
+  if (e[0] == 0xFF) {
+    memcpy(dst, pack_data + off, n);
     return (int)n;
   }
-  return inflate_raw(pack_data + a, b - a, dst, cap);
+  /* the chunk is decoded up to the record's end into the free space at the arena's top (its start straight
+   * into dst), then the record is copied out */
+  const uint8_t *c = pack_data + 8 + 4 * e[0];
+  uint32_t a = rd32(c), b = rd32(c + 4), m = arena_tmp_mark();
+  uint16_t *probs = arena_tmp_alloc(2 * LZMA_PROBS);
+  uint8_t *buf = off ? arena_tmp_alloc(off + n) : dst;
+  int r = -1;
+  /* (dst may be free space itself: world_load_level's level record) */
+  if (probs && buf && (dst + n <= arena + arena_tmp || dst >= arena + m))
+    r = lzma_decode(pack_data + a, b - a, buf, off + n, probs);
+  if (r == (int)(off + n) && buf != dst) memcpy(dst, buf + off, n);
+  arena_tmp_release(m);
+  return r == (int)(off + n) ? (int)n : -1;
 }
 
 static const uint8_t *load_rec(int rec) {
@@ -664,7 +677,7 @@ bool world_load_level(int index) {
   memset(need_blk, 0, sizeof need_blk);
   nobj = 0;
   nprogs = 0;
-  /* the level record is only needed while loading: inflate it into free space, read the object
+  /* the level record is only needed while loading: decode it into free space, read the object
    * capacity, reserve the object table at the top, then keep the record just below it */
   uint32_t avail;
   uint8_t *d = arena_top(&avail);

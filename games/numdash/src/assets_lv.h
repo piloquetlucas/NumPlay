@@ -140,5 +140,5 @@ enum {
 extern const Sprite sprites_lv[132];
 extern const uint8_t sprite_blob_lv[];
 extern const uint16_t sprite_pal_rgb_lv[][16];
-extern const uint8_t sprite_pal_a_lv[][16];
+extern const uint8_t sprite_pal_a_lv[][8];   /* alphas 0..15, two a byte (low nibble first) */
 #endif

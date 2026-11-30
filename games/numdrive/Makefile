@@ -7,7 +7,7 @@ PLATFORM ?= device
 NWLINK ?= npx --yes -- nwlink
 BUILD_DIR = output/$(PLATFORM)
 
-SOURCES = main.c world.c vm.c physics.c render.c inflate.c gfx.c ui.c save.c font.c platform_eadk.c
+SOURCES = main.c world.c vm.c physics.c render.c lzma.c gfx.c ui.c save.c font.c platform_eadk.c
 OBJECTS = $(addprefix $(BUILD_DIR)/,$(SOURCES:.c=.o)) $(BUILD_DIR)/pack_data.o
 
 CFLAGS = -std=gnu11 -Wall -Wno-unused-function -fsingle-precision-constant
@@ -63,6 +63,8 @@ clean:
 host:
 	$(Q) $(MAKE) -C host nd
 test: host
+	$(Q) $(MAKE) -C host test_lzma
+	./host/test_lzma src/pack.bin
 	python3 host/check.py host/nd
 
 # NumPlay launcher: the game as a module (see ../../tools/npmodule.py) for the
@@ -86,8 +88,8 @@ output/sim-module.o: $(addprefix src/,$(SOURCES)) src/pack.bin src/*.h
 # the other targets (platform/port.mk): make port TARGET=sdl, web, nspire, ti84ce
 PORT_ID = numdrive
 PORT_NAME = NumDrive
-PORT_SRC = src/main.c src/world.c src/vm.c src/physics.c src/render.c src/inflate.c src/gfx.c src/ui.c src/save.c src/font.c src/platform_eadk.c
+PORT_SRC = src/main.c src/world.c src/vm.c src/physics.c src/render.c src/lzma.c src/gfx.c src/ui.c src/save.c src/font.c src/platform_eadk.c
 PORT_ASM = src/pack_data.S
 # (pack.bin found next to pack_data.S; a computer's 64-bit pointers: the host tests' arena)
 PORT_FLAGS = -Wa,-Isrc $(if $(filter sdl,$(TARGET)),-DARENA_SIZE=600000)
-include ../../platform/port.mk
+-include ../../platform/port.mk
