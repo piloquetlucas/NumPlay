@@ -1,5 +1,5 @@
 /* Angry Birds: drawing (draw.c), a strip of 16 rows at a time with the launcher's gfx (its fonts, panels and text)
- * and the game's pictures (16 colours, turned and scaled). */
+ * and the game's pictures (16 or 4 colours, turned and scaled). */
 #ifndef AB_DRAW_H
 #define AB_DRAW_H
 #include <stdbool.h>
@@ -18,13 +18,17 @@ typedef struct {
 #define COL_MUTED HEX(0xC9B79A)
 #define COL_WHITE 0xFFFF
 
-/* a picture, its top-left at (x, y) (scale: screen pixels for one of its own) */
+/* a picture at its size, its top-left at (x, y) (its own pixels Pic.k times as big) */
 void draw_pic(int pic, int x, int y);
+int draw_pic_w(int pic);   /* its size on the screen */
+int draw_pic_h(int pic);
 void draw_pic_scaled(int pic, int x, int y, int w, int h);
 /* a picture with its pivot at screen (sx, sy), scaled and turned (sine and cosine of the angle) */
 void draw_pic_at(int pic, float sx, float sy, float scale, float sn, float cs);
 /* the level as the view shows it (no interface) */
 void draw_world(const View *v);
+/* object i as the view shows it, in one number (0: not drawn), and the screen's rows it takes */
+uint32_t draw_object_key(const View *v, int i, int *y0, int *y1);
 /* world to screen */
 float draw_sx(const View *v, float x);
 float draw_sy(const View *v, float y);

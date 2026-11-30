@@ -5,28 +5,27 @@
 #include "game.h"
 #include "world.h"
 
-#define PIX_PER_M 8.0f   /* the object pictures' scale (tools/art.py) */
+#define PIX_PER_M 8.0f   /* the object pictures' scale at their size (tools/art.py; made at half: Pic.k 2) */
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-void draw_pic(int pic, int x, int y) {
-  const Pic *p = res_pic(pic);
-  int y0 = y > gfx_y0 ? y : gfx_y0, y1 = y + p->h < gfx_y1 ? y + p->h : gfx_y1;
-  int x0 = x > 0 ? x : 0, x1 = x + p->w < SCREEN_W ? x + p->w : SCREEN_W;
-  if (y0 >= y1 || x0 >= x1) return;
-  const uint16_t *pal = res_pic_palette(p);
-  const uint8_t *px = res_pic_pixels(p);
-  bool opaque = p->flags & 1;
-  for (int yy = y0; yy < y1; yy++) {
-    uint32_t row = (uint32_t)(yy - y) * p->w;
-    color_t *d = gfx_buf + (yy - gfx_y0) * SCREEN_W;
-    for (int xx = x0; xx < x1; xx++) {
-      uint32_t at = row + (uint32_t)(xx - x);
-      unsigned k = (px[at >> 1] >> ((at & 1) * 4)) & 15;
-      if (k || opaque) d[xx] = pal[k];
-    }
+/* a pixel's colour index: 4 bits a pixel, or 2 */
+#define PX4(px, at) ((px[(at) >> 1] >> (((at) & 1) * 4)) & 15)
+#define PX2(px, at) ((px[(at) >> 2] >> (((at) & 3) * 2)) & 3)
+
+/* (the rows, one routine for each depth: constants in the loops, which the N0110 needs) */
+#define SCALED_ROWS(PX)                                                    \
+  for (int yy = y0; yy < y1; yy++) {                                       \
+    uint32_t v = ((uint32_t)(yy - y) * dv) >> 16;                          \
+    if (v >= p->h) v = p->h - 1u;                                          \
+    uint32_t row = v * p->w, u = (uint32_t)(x0 - x) * du;                  \
+    color_t *d = gfx_buf + (yy - gfx_y0) * SCREEN_W;                       \
+    for (int xx = x0; xx < x1; xx++, u += du) {                            \
+      uint32_t at = row + (u >> 16);                                       \
+      unsigned k = PX(px, at);                                             \
+      if (k || opaque) d[xx] = pal[k];                                     \
+    }                                                                      \
   }
-}
 
 void draw_pic_scaled(int pic, int x, int y, int w, int h) {
   if (w <= 0 || h <= 0) return;
@@ -36,25 +35,42 @@ void draw_pic_scaled(int pic, int x, int y, int w, int h) {
   if (y0 >= y1 || x0 >= x1) return;
   const uint16_t *pal = res_pic_palette(p);
   const uint8_t *px = res_pic_pixels(p);
-  bool opaque = p->flags & 1;
+  bool opaque = p->flags & PIC_OPAQUE;
   uint32_t du = ((uint32_t)p->w << 16) / (uint32_t)w, dv = ((uint32_t)p->h << 16) / (uint32_t)h;
-  for (int yy = y0; yy < y1; yy++) {
-    uint32_t v = ((uint32_t)(yy - y) * dv) >> 16;
-    if (v >= p->h) v = p->h - 1;
-    uint32_t row = v * p->w, u = (uint32_t)(x0 - x) * du;
-    color_t *d = gfx_buf + (yy - gfx_y0) * SCREEN_W;
-    for (int xx = x0; xx < x1; xx++, u += du) {
-      uint32_t at = row + (u >> 16);
-      unsigned k = (px[at >> 1] >> ((at & 1) * 4)) & 15;
-      if (k || opaque) d[xx] = pal[k];
-    }
+  if (p->flags & PIC_2BIT) {
+    SCALED_ROWS(PX2)
+  } else {
+    SCALED_ROWS(PX4)
   }
 }
 
-/* nearest neighbour: each screen pixel takes the picture's pixel under it (turned back) */
+/* at its size: its own pixels k times as big */
+void draw_pic(int pic, int x, int y) {
+  const Pic *p = res_pic(pic);
+  draw_pic_scaled(pic, x, y, p->w * p->k, p->h * p->k);
+}
+int draw_pic_w(int pic) { return res_pic(pic)->w * res_pic(pic)->k; }
+int draw_pic_h(int pic) { return res_pic(pic)->h * res_pic(pic)->k; }
+
+#define TURNED_ROWS(PX)                                                    \
+  for (int yy = y0; yy < y1; yy++, u0 += duy, v0 += dvy) {                 \
+    color_t *d = gfx_buf + (yy - gfx_y0) * SCREEN_W;                       \
+    int32_t u = u0, v = v0;                                                \
+    for (int xx = x0; xx < x1; xx++, u += dux, v += dvx) {                 \
+      uint32_t iu = (uint32_t)u >> 16, iv = (uint32_t)v >> 16;             \
+      if (iu >= w || iv >= h) continue;                                    \
+      uint32_t at = iv * w + iu;                                           \
+      unsigned k = PX(pix, at);                                            \
+      if (k) d[xx] = pal[k];                                               \
+    }                                                                      \
+  }
+
+/* nearest neighbour: each screen pixel takes the picture's pixel under it (turned back); scale: screen pixels for
+   one of the picture's at its size (k of its own) */
 void draw_pic_at(int pic, float sx, float sy, float scale, float sn, float cs) {
   if (pic < 0 || pic >= PICTURE_COUNT || scale < 0.02f) return;
   const Pic *p = res_pic(pic);
+  scale *= p->k;
   float px = p->px4 / 4.0f, py = p->py4 / 4.0f;
   /* the box the turned picture takes */
   float ex = fmaxf(px, p->w - px), ey = fmaxf(py, p->h - py);
@@ -73,16 +89,10 @@ void draw_pic_at(int pic, float sx, float sy, float scale, float sn, float cs) {
   int32_t u0 = (int32_t)lroundf(((fx * cs + fy * sn) * inv + px) * 65536);
   int32_t v0 = (int32_t)lroundf(((-fx * sn + fy * cs) * inv + py) * 65536);
   uint32_t w = p->w, h = p->h;
-  for (int yy = y0; yy < y1; yy++, u0 += duy, v0 += dvy) {
-    color_t *d = gfx_buf + (yy - gfx_y0) * SCREEN_W;
-    int32_t u = u0, v = v0;
-    for (int xx = x0; xx < x1; xx++, u += dux, v += dvx) {
-      uint32_t iu = (uint32_t)u >> 16, iv = (uint32_t)v >> 16;
-      if (iu >= w || iv >= h) continue;
-      uint32_t at = iv * w + iu;
-      unsigned k = (pix[at >> 1] >> ((at & 1) * 4)) & 15;
-      if (k) d[xx] = pal[k];
-    }
+  if (p->flags & PIC_2BIT) {
+    TURNED_ROWS(PX2)
+  } else {
+    TURNED_ROWS(PX4)
   }
 }
 
@@ -172,19 +182,38 @@ static void object(const View *v, int i) {
   draw_pic_at(pic, draw_sx(v, x), draw_sy(v, y), v->zoom / PIX_PER_M, s, c);
 }
 
+uint32_t draw_object_key(const View *v, int i, int *y0, int *y1) {
+  const Obj *o = &g.obj[i];
+  float x, y, s, c;
+  if ((o->flags & O_SCENERY) || !world_xf(i, &x, &y, &s, &c)) return 0;
+  int pic = frame_of(i);
+  if (pic < 0) return 0;
+  const Pic *p = res_pic(pic);
+  float scale = v->zoom / PIX_PER_M * p->k, px = p->px4 / 4.0f, py = p->py4 / 4.0f;
+  float ex = fmaxf(px, p->w - px), ey = fmaxf(py, p->h - py);
+  float r = sqrtf(ex * ex + ey * ey) * scale + 2, sx = draw_sx(v, x), sy = draw_sy(v, y);
+  if (o->flags & O_ON_SLING) r += v->zoom * 2;   /* (the slingshot's bands go to it) */
+  *y0 = (int)floorf(sy - r), *y1 = (int)ceilf(sy + r);
+  int32_t q[4] = {(int32_t)lroundf(sx * 4), (int32_t)lroundf(sy * 4), (int32_t)lroundf(s * 512) ^ pic << 12,
+                  (int32_t)lroundf(c * 512)};
+  uint32_t h = 2166136261u;
+  for (int k = 0; k < 4; k++) h = (h ^ (uint32_t)q[k]) * 16777619u;
+  return h | 1;
+}
+
 static void slingshot_back(const View *v) {
-  const Pic *p = res_pic(P_SLINGSHOT_01_BACK);
-  float scale = v->zoom / PIX_PER_M;
+  float scale = v->zoom / PIX_PER_M, w = draw_pic_w(P_SLINGSHOT_01_BACK) * scale;
+  float h = draw_pic_h(P_SLINGSHOT_01_BACK) * scale;
   float sx = draw_sx(v, g.sling_x - 0.55f), sy = draw_sy(v, g.sling_y + 8.5f);
-  draw_pic_scaled(P_SLINGSHOT_01_BACK, (int)lroundf(sx - p->w * scale / 2), (int)lroundf(sy - p->h * scale),
-                  (int)lroundf(p->w * scale), (int)lroundf(p->h * scale));
+  draw_pic_scaled(P_SLINGSHOT_01_BACK, (int)lroundf(sx - w / 2), (int)lroundf(sy - h), (int)lroundf(w),
+                  (int)lroundf(h));
 }
 static void slingshot_front(const View *v) {
-  const Pic *p = res_pic(P_SLINGSHOT_01_FRONT);
-  float scale = v->zoom / PIX_PER_M;
+  float scale = v->zoom / PIX_PER_M, w = draw_pic_w(P_SLINGSHOT_01_FRONT) * scale;
+  float h = draw_pic_h(P_SLINGSHOT_01_FRONT) * scale;
   float sx = draw_sx(v, g.sling_x + 0.15f), sy = draw_sy(v, g.sling_y + 8.5f - 3.6f);
-  draw_pic_scaled(P_SLINGSHOT_01_FRONT, (int)lroundf(sx - p->w * scale / 2), (int)lroundf(sy - p->h * scale),
-                  (int)lroundf(p->w * scale), (int)lroundf(p->h * scale));
+  draw_pic_scaled(P_SLINGSHOT_01_FRONT, (int)lroundf(sx - w / 2), (int)lroundf(sy - h), (int)lroundf(w),
+                  (int)lroundf(h));
 }
 static void band(const View *v, float fx, float fy, color_t c) {
   float bx, by, a;

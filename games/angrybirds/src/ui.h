@@ -15,6 +15,7 @@ void ui_init(void *arena, int arena_size, uint16_t *strip);
 bool ui_frame(uint32_t keys, uint32_t now);
 void ui_draw(void);
 bool ui_dirty(void);
+int ui_idle_ms(void);   /* ms to sleep before the next frame, when there is nothing to draw */
 int ui_screen(void);
 bool ui_save(void);
 #endif

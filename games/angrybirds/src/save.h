@@ -17,10 +17,11 @@
 enum { LV_CLEARED = 1, LV_FEATHER = 2, LV_OPEN = 4 };
 
 typedef struct {
-  uint32_t best[LEVEL_COUNT];     /* best score without the Mighty Eagle */
-  uint8_t stars[LEVEL_COUNT];     /* 0 to 3 */
-  uint8_t eagle[LEVEL_COUNT];     /* the Mighty Eagle's best percent */
-  uint8_t flags[LEVEL_COUNT];     /* LV_* */
+  /* (room for the full game's levels, SAVE_LEVELS: a save stays good from one build to the other) */
+  uint32_t best[SAVE_LEVELS];     /* best score without the Mighty Eagle */
+  uint8_t stars[SAVE_LEVELS];     /* 0 to 3 */
+  uint8_t eagle[SAVE_LEVELS];     /* the Mighty Eagle's best percent */
+  uint8_t flags[SAVE_LEVELS];     /* LV_* */
   uint16_t last;                  /* the last level played */
   uint8_t guide;                  /* the first-run guide was shown */
   uint8_t eagle_lock_on;          /* the Mighty Eagle rests (an hour of play) but for the level it was used on */

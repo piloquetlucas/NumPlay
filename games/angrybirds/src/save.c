@@ -22,9 +22,9 @@ bool save_ok(const SaveFile *f) {
   if (f->magic != AB_MAGIC || f->version != AB_VERSION || f->size != sizeof *f) return false;
   if (f->sum != save_sum(f, offsetof(SaveFile, sum))) return false;
   const Progress *p = &f->p;
-  for (int i = 0; i < LEVEL_COUNT; i++)
+  for (int i = 0; i < SAVE_LEVELS; i++)
     if (p->stars[i] > 3 || p->eagle[i] > 100 || p->flags[i] > 7) return false;
-  if (p->last >= LEVEL_COUNT || p->guide > 1 || p->eagle_lock_on > 1 || p->eagle_level >= LEVEL_COUNT) return false;
+  if (p->last >= SAVE_LEVELS || p->guide > 1 || p->eagle_lock_on > 1 || p->eagle_level >= SAVE_LEVELS) return false;
   return true;
 }
 

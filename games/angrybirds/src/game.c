@@ -16,7 +16,7 @@
 #include <stdio.h>
 #endif
 #include "game.h"
-#include "inflate.h"
+#include "lvl.h"
 #include "world.h"
 
 Game g;
@@ -325,7 +325,8 @@ static void count_up(void) {
 
 /* the eggs that open levels (Xe of the golden egg and the Easter special eggs) */
 static void golden_broken(void) {
-  for (int k = 0; k < GOLDEN_COUNT; k++)
+  /* (the Chrome Dimension, the levels they open, isn't in the small build: GOLDEN_COUNT 0) */
+  for (int k = 0; k < GOLDEN_COUNT && EPISODE_COUNT > 5; k++)
     if (res_golden(k) == g.level) {
       g.golden = true;
       g.golden_level = res_episode_first(5) + k;
@@ -390,19 +391,6 @@ static void explode(const Blast *x) {
 }
 
 /* ------------------------------------------------------------------ loading */
-static int32_t rd32le(const uint8_t *p) { return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24); }
-static uint16_t rd16le(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
-static float rdf(const uint8_t *p) {
-  uint32_t v = (uint32_t)rd32le(p);
-  float f;
-  memcpy(&f, &v, 4);
-  return f;
-}
-static float milli(const uint8_t *planes, int n, int i) {
-  int32_t v = (int32_t)(planes[i] | planes[n + i] << 8 | planes[2 * n + i] << 16 | (uint32_t)planes[3 * n + i] << 24);
-  return (float)v / 1000.0f;
-}
-
 bool game_load(int level, void *arena, int arena_size) {
   memset(&g, 0, sizeof g);
   g.level = level;
@@ -414,26 +402,20 @@ bool game_load(int level, void *arena, int arena_size) {
   g.eagle_ms = 2400;
   g.sardine_spin = 0.07f;
   g.angle = 0.7853982f, g.power = 1.0f;
-  const LevelInfo *L = res_level(level);
-  /* the level unpacked at the arena's top, out of the physics' way while it is built from it */
-  int top = ((int)L->unpacked + 7) & ~7;
-  if (L->unpacked > MAX_UNPACKED || top + 4096 > arena_size) return false;
-  uint8_t *scratch = (uint8_t *)arena + arena_size - top;
-  if (!inflate_raw(res_level_stream(level), L->packed, scratch, L->unpacked)) return false;
-  const uint8_t *p = scratch;
-  int n = rd16le(p), nj = rd16le(p + 2), nr = rd16le(p + 4), nb = p[6];
-  if (n > MAX_OBJECTS || nj > MAX_JOINTS || nr > MAX_RECTS || nb > n) return false;
-  const uint8_t *types = p + 8, *flags = types + n, *planes = flags + n;
-  const uint8_t *joints = planes + 12 * n, *rects = joints + 42 * nj;
-  if ((uint32_t)(rects + 20 * nr - scratch) != L->unpacked) return false;
-  memcpy(g.cam, L->cam, sizeof g.cam);
+  /* the level read at the arena's top, out of the physics' way while it is built from it */
+  int top = (LEVEL_SCRATCH + 7) & ~7;
+  if (top + 4096 > arena_size) return false;
+  Level L;
+  if (!level_read(level, (uint8_t *)arena + arena_size - top, top, &L)) return false;
+  int n = L.n, nj = L.joints, nr = L.rects, nb = L.birds;
+  memcpy(g.cam, L.cam, sizeof g.cam);
   int shapes = 2 + nr;   /* the ground, the slingshot, the rectangles, and the objects that aren't scenery */
-  for (int k = 0; k < n; k++) shapes += !(flags[k] & 1);
+  for (int k = 0; k < n; k++) shapes += !L.obj[k].scenery;
   if (!world_begin(arena, arena_size - top, shapes)) return false;
   /* the ground, the slingshot (above the first bird, as high as it sits on it), then blocks and birds */
   int bird0 = n - nb;
-  float b0x = milli(planes, n, bird0), b0y = milli(planes + 4 * n, n, bird0);
-  int bt = types[bird0];
+  float b0x = L.obj[bird0].x, b0y = L.obj[bird0].y;
+  int bt = L.obj[bird0].type;
   const Shape *bs = res_shape(res_type(bt)->shape);
   float q = bs->r;
   if (bt == T_BIRD_WHITE) q += 0.2f;
@@ -445,55 +427,53 @@ bool game_load(int level, void *arena, int arena_size) {
   int scenery_owner[MATERIAL_COUNT];
   for (int k = 0; k < MATERIAL_COUNT; k++) scenery_owner[k] = -1;
   for (int k = 0; k < n; k++) {
-    float x = milli(planes, n, k), y = milli(planes + 4 * n, n, k), a = milli(planes + 8 * n, n, k);
+    const LObj *lo = &L.obj[k];
+    float x = lo->x, y = lo->y, a = lo->deg;
     float rad = (360.0f - fmodf(360.0f - fmodf(a, 360.0f), 360.0f)) / 57.29577951308232f;
     if (k >= bird0) rad = 0;
-    if (flags[k] & 1) {
+    if (lo->scenery) {
       /* scenery: drawn as placed, its body in the merged rectangles below */
       Obj *o = &g.obj[g.count];
       memset(o, 0, sizeof *o);
-      o->type = types[k], o->cls = res_type(types[k])->cls;
+      o->type = lo->type, o->cls = res_type(lo->type)->cls;
       o->flags = O_ALIVE | O_SCENERY;
       o->jx = x, o->jy = y, o->ja = rad;
       o->health = o->max_health = 1;
-      int m = res_type(types[k])->material;
+      int m = res_type(lo->type)->material;
       if (scenery_owner[m] < 0) scenery_owner[m] = g.count;
       g.count++;
       continue;
     }
-    if (place_object(types[k], x, y, rad, 0) < 0) return false;
+    if (place_object(lo->type, x, y, rad, 0) < 0) return false;
   }
   g.first_bird = g.first_block + bird0;
   g.birds = nb;
   for (int k = 0; k < nr; k++) {
-    const uint8_t *r = rects + 20 * k;
-    int m = r[0];
+    const LRect *r = &L.rect[k];
+    int m = r->material;
     if (m >= MATERIAL_COUNT || scenery_owner[m] < 0) return false;
-    if (!world_rect(scenery_owner[m], m, rdf(r + 4), rdf(r + 8), rdf(r + 12), rdf(r + 16))) return false;
+    if (!world_rect(scenery_owner[m], m, r->x0, r->y0, r->x1, r->y1)) return false;
   }
   for (int k = 0; k < nj; k++) {
-    const uint8_t *j = joints + 42 * k;
-    int kind = j[0], f = j[1], a = g.first_block + rd16le(j + 2), b = g.first_block + rd16le(j + 4);
+    const LJoint *j = &L.joint[k];
+    int kind = j->kind, f = j->flags, a = g.first_block + j->a, b = g.first_block + j->b;
     if (a >= g.first_bird || b >= g.first_bird) continue;
     if (kind == 5) {
       if (g.timers < TIMER_CAP) {
         Timer *t = &g.timer[g.timers++];
-        t->trigger = (int16_t)a, t->target = (int16_t)b, t->ms = (int32_t)rd32le(j + 38), t->at = 0, t->on = false;
+        t->trigger = (int16_t)a, t->target = (int16_t)b, t->ms = (int32_t)j->timer, t->at = 0, t->on = false;
       }
       continue;
     }
     if (!world_has(a) || !world_has(b)) continue;
-    if (!world_joint(kind, a, b, f & 1, rdf(j + 6), rdf(j + 10), rdf(j + 14), rdf(j + 18), (f >> 1) & 1, (f >> 2) & 1,
-                     rdf(j + 22), rdf(j + 26), rdf(j + 30), rdf(j + 34)))
+    if (!world_joint(kind, a, b, f & 1, j->f[0], j->f[1], j->f[2], j->f[3], (f >> 1) & 1, (f >> 2) & 1, j->f[4],
+                     j->f[5], j->f[6], j->f[7]))
       return false;
   }
   /* past these an object is gone (Wrb, LFb): 10 m past the views' sides, and 5 m past the level's objects */
   g.left = fminf(g.cam[0], g.cam[4]) - 10;
   g.right = fmaxf(g.cam[2], g.cam[6]) + 10;
-  for (int k = 0; k < n; k++) {
-    float x = milli(planes, n, k);
-    g.left = fminf(g.left, x - 5), g.right = fmaxf(g.right, x + 5);
-  }
+  for (int k = 0; k < n; k++) g.left = fminf(g.left, L.obj[k].x - 5), g.right = fmaxf(g.right, L.obj[k].x + 5);
   count_up();
   g.next_wait = 1;
   if (world_arena_failures()) return false;
@@ -1038,13 +1018,12 @@ void game_step(void) {
 
 /* ------------------------------------------------------------------ stars */
 int game_stars(int level, uint32_t score) {
-  const LevelInfo *L = res_level(level);
-  return score >= L->gold ? 3 : score >= L->silver ? 2 : score > 0 ? 1 : 0;
+  return score >= res_level_gold(level) ? 3 : score >= res_level_silver(level) ? 2 : score > 0 ? 1 : 0;
 }
 
 int game_eagle_percent(int level, uint32_t score) {
-  const LevelInfo *L = res_level(level);
-  if (!L->eagle) return 100;
-  int p = (int)lroundf((float)score / (float)L->eagle * 100);
+  uint32_t e = res_level_eagle(level);
+  if (!e) return 100;
+  int p = (int)lroundf((float)score / (float)e * 100);
   return p > 100 ? 100 : p;
 }

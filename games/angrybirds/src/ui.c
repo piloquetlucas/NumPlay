@@ -246,11 +246,65 @@ void ui_init(void *mem, int size, uint16_t *strip) {
 
 int ui_screen(void) { return screen; }
 bool ui_dirty(void) { return dirty; }
+/* how long the calculator may sleep before the next frame: till the game's next step while a level is played (30
+   steps a second), a little in the menus (they change only with a key) */
+int ui_idle_ms(void) {
+  if (screen == S_PLAY) return tick_acc >= STEP_MS ? 0 : (int)(STEP_MS - tick_acc);
+  return screen == S_STORY ? 10 : 20;
+}
 
 static void go(int s) {
   screen = s;
   sel = 0;
   dirty = true;
+}
+
+/* what the level's picture shows: one number for the whole (the view, the score, the aim, smoke...) and one for
+   each strip of the screen (the objects over it). A frame is drawn only when one changed, and only the strips that
+   changed when the whole is the same: a bird hopping on the ground draws a few strips, a still level none (the
+   calculator sleeps) */
+#define STRIPS ((SCREEN_H + STRIP_H - 1) / STRIP_H)
+static uint32_t shown, shown_strip[STRIPS];
+static bool partial;              /* only rows part_y0 to part_y1 to draw */
+static int part_y0, part_y1;
+static uint32_t mix(uint32_t h, const void *p, int n) {
+  const uint8_t *b = (const uint8_t *)p;
+  for (int i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+  return h;
+}
+static void what_changed(void) {
+  uint32_t h = 2166136261u, st[STRIPS];
+  /* (to the quarter of a screen pixel: a change too small to see draws nothing) */
+  int32_t v[13] = {(int32_t)lroundf(view.cx * view.zoom * 4), (int32_t)lroundf(view.cy * view.zoom * 4),
+                   (int32_t)lroundf(view.zoom * 256), (int32_t)g.score, g.state, g.loaded, g.ready, g.flying,
+                   g.trail_count, g.eagle_used, (int32_t)(g.angle * 1000), (int32_t)(g.power * 1000),
+                   eagle_ready() ? -1 : eagle_minutes()};
+  h = mix(h, v, sizeof v);
+  for (int k = 0; k < PUFF_CAP; k++)
+    if (g.puff[k].t > 0) h = mix(h, &g.puff[k], sizeof g.puff[k].x * 2 + sizeof g.puff[k].t);
+  for (int k = 0; k < STRIPS; k++) st[k] = 2166136261u;
+  for (int i = 0; i < g.count; i++) {
+    const Obj *o = &g.obj[i];
+    h = mix(h, &o->flags, sizeof o->flags);
+    int y0, y1;
+    uint32_t key = (o->flags & O_ALIVE) ? draw_object_key(&view, i, &y0, &y1) : 0;
+    if (!key) continue;
+    int s0 = y0 < 0 ? 0 : y0 / STRIP_H, s1 = y1 >= SCREEN_H ? STRIPS - 1 : y1 / STRIP_H;
+    for (int k = s0; k <= s1; k++) st[k] = mix(st[k], &key, sizeof key);
+  }
+  if (h != shown || dirty) {
+    shown = h;
+    memcpy(shown_strip, st, sizeof st);
+    dirty = true, partial = false;
+    return;
+  }
+  int a = STRIPS, b = -1;
+  for (int k = 0; k < STRIPS; k++)
+    if (st[k] != shown_strip[k]) a = k < a ? k : a, b = k;
+  memcpy(shown_strip, st, sizeof st);
+  if (b < 0) return;
+  dirty = true, partial = true;
+  part_y0 = a * STRIP_H, part_y1 = (b + 1) * STRIP_H < SCREEN_H ? (b + 1) * STRIP_H : SCREEN_H;
 }
 
 static void play_frame(int dt_real) {
@@ -284,7 +338,7 @@ static void play_frame(int dt_real) {
     if (g.state == ST_WON || g.state == ST_LOST) break;
   }
   if (tick_acc > 3 * STEP_MS) tick_acc = 0;
-  if (n) dirty = true;
+  if (n) what_changed();
   /* the physics ran out of memory (a crowded level on a calculator that gives games less): said, not played on */
   if (world_arena_failures()) {
     world_end();
@@ -465,8 +519,7 @@ static void star(int cx, int cy, int r, bool on) {
 static void scene_title(void *ctx) {
   (void)ctx;
   draw_pic(P_MENU_BG, 0, 0);
-  const Pic *logo = res_pic(P_LOGO);
-  draw_pic(P_LOGO, (SCREEN_W - logo->w) / 2, 14);
+  draw_pic(P_LOGO, (SCREEN_W - draw_pic_w(P_LOGO)) / 2, 14);
   button(100, 120, 120, 30, "Play", sel == 0);
   button(100, 160, 120, 30, "How to play", sel == 1);
   key_line("OK choose  -  Back quit");
@@ -478,9 +531,13 @@ static void scene_episodes(void *ctx) {
   gfx_fill(0, 0, SCREEN_W, 22, COL_PANEL);
   int page = sel / 6;
   char t[40], *p = t;
-  p = put(p, "Episodes  ");
-  p = num(p, (uint32_t)page + 1);
-  p = put(p, " / 2");
+  p = put(p, "Episodes");
+  if (EPISODE_COUNT > 6) {
+    p = put(p, "  ");
+    p = num(p, (uint32_t)page + 1);
+    p = put(p, " / ");
+    num(p, (EPISODE_COUNT + 5) / 6);
+  }
   gfx_text_center(&np_font_body, SCREEN_W / 2, 15, t, COL_CREAM, 256);
   for (int k = 0; k < 6; k++) {
     int e = page * 6 + k;
@@ -628,8 +685,7 @@ static void scene_result(void *ctx) {
   } else {
     gfx_text_center(&np_font_title, SCREEN_W / 2, 42, won ? "Level cleared!" : "Level failed", COL_CREAM, 256);
     int st = won ? game_stars(level, g.score) : 0;
-    const Pic *sp = res_pic(P_LEVELOVERWIN_STARS_BIG_0 + st);
-    draw_pic(P_LEVELOVERWIN_STARS_BIG_0 + st, (SCREEN_W - sp->w) / 2, 52);
+    for (int k = 0; k < 3; k++) star(SCREEN_W / 2 - 48 + 48 * k, k == 1 ? 74 : 80, k == 1 ? 22 : 18, k < st);
   }
   p = put(t, "Score ");
   num(p, g.score);
@@ -689,13 +745,13 @@ static void scene_story(void *ctx) {
   (void)ctx;
   gfx_fill(0, gfx_y0, SCREEN_W, gfx_y1 - gfx_y0, 0);
   int pic = res_story_pic(story);
-  const Pic *p = res_pic(pic);
+  int pw = draw_pic_w(pic), ph = draw_pic_h(pic);
   /* the picture slides across, as the game's comic does */
   float k = story_ms < 2500 ? 0 : story_ms > 10500 ? 1 : (story_ms - 2500) / 8000.0f;
-  int x = 0, y = (SCREEN_H - 18 - p->h) / 2;
-  if (p->w > SCREEN_W) x = -(int)lroundf((p->w - SCREEN_W) * k);
-  else x = (SCREEN_W - p->w) / 2;
-  if (p->h > SCREEN_H - 18) y = -(int)lroundf((p->h - (SCREEN_H - 18)) * k);
+  int x = 0, y = (SCREEN_H - 18 - ph) / 2;
+  if (pw > SCREEN_W) x = -(int)lroundf((pw - SCREEN_W) * k);
+  else x = (SCREEN_W - pw) / 2;
+  if (ph > SCREEN_H - 18) y = -(int)lroundf((ph - (SCREEN_H - 18)) * k);
   draw_pic(pic, x, y);
   key_line("OK continue");
 }
@@ -736,6 +792,7 @@ void ui_draw(void) {
     scene_title, scene_episodes, scene_levels, scene_story, scene_play, scene_pause, scene_result, scene_help,
     scene_quit, scene_message, scene_guide, scene_message,
   };
-  gfx_render(scenes[screen], NULL, 0, SCREEN_H);
-  dirty = false;
+  if (partial && screen == S_PLAY) gfx_render(scenes[screen], NULL, part_y0, part_y1);
+  else gfx_render(scenes[screen], NULL, 0, SCREEN_H);
+  dirty = partial = false;
 }

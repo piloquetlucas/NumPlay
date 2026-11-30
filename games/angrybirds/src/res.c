@@ -1,4 +1,4 @@
-/* The tables of data.bin (res.h): "ABD1", their count, then where each one starts and its size. */
+/* The tables of data.bin (res.h): "ABD2", their count, then where each one starts and its size. */
 #include "res.h"
 
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -14,9 +14,16 @@ const Type *res_type(int i) { return (const Type *)res_section(D_TYPES, 0) + i; 
 const Shape *res_shape(int i) { return (const Shape *)res_section(D_SHAPES, 0) + i; }
 const LevelInfo *res_level(int i) { return (const LevelInfo *)res_section(D_LEVELS, 0) + i; }
 const TypeArt *res_type_art(int type) { return (const TypeArt *)res_section(D_TYPE_SPRITES, 0) + type; }
-const uint8_t *res_level_stream(int level) {
-  return (const uint8_t *)res_section(D_LEVEL_STREAMS, 0) + res_level(level)->off;
+const uint8_t *res_level_stream(int level, uint32_t *len) {
+  uint32_t size;
+  const uint8_t *s = (const uint8_t *)res_section(D_LEVEL_STREAMS, &size);
+  uint32_t end = level + 1 < LEVEL_COUNT ? res_level(level + 1)->off : size;
+  *len = end - res_level(level)->off;
+  return s + res_level(level)->off;
 }
+uint32_t res_level_silver(int level) { return res_level(level)->silver * 100u; }
+uint32_t res_level_gold(int level) { return res_level(level)->gold * 100u; }
+uint32_t res_level_eagle(int level) { return res_level(level)->eagle * 100u; }
 
 static const Pair *pair(int a, int b) {
   const Pair *p = (const Pair *)res_section(D_PAIRS, 0);
@@ -61,8 +68,6 @@ int res_unlock(int level) {
 int res_episode_pic(int e) { return ((const uint16_t *)res_section(D_EPISODE_PICS, 0))[e]; }
 int res_story_pic(int s) { return ((const uint16_t *)res_section(D_STORY_PICS, 0))[s]; }
 const Pic *res_pic(int i) { return (const Pic *)res_section(D_PICTURES, 0) + i; }
-const uint16_t *res_pic_palette(const Pic *p) {
-  return (const uint16_t *)(const void *)((const uint8_t *)res_section(D_PIXELS, 0) + p->off);
-}
-const uint8_t *res_pic_pixels(const Pic *p) { return (const uint8_t *)res_section(D_PIXELS, 0) + p->off + 32; }
+const uint16_t *res_pic_palette(const Pic *p) { return (const uint16_t *)res_section(D_PALETTES, 0) + p->pal; }
+const uint8_t *res_pic_pixels(const Pic *p) { return (const uint8_t *)res_section(D_PIXELS, 0) + p->off; }
 const Background *res_background(int theme) { return (const Background *)res_section(D_BACKGROUNDS, 0) + theme; }

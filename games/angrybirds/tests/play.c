@@ -6,6 +6,9 @@
  *   play fuzz [n]          random keys through the whole game, n sessions
  *   play saves             a save comes back as it was; a damaged one starts afresh
  *   play same              the same level played twice gives the very same world (no randomness leaks in)
+ *   play data              the pictures and levels of data.bin (tools/shrink.py), and the level reader fed damage
+ *   play settle [a b]      each level left alone five seconds: it stands (no pig lost by itself)
+ *   play idle              a still level is not drawn again, the main loop sleeps
  *   play shots DIR         pictures of the screens
  *   play level N [angle]   one level, with what happens
  */
@@ -14,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "draw.h"
+#include "lvl.h"
 #include "game.h"
 #include "plat.h"
 #include "save.h"
@@ -32,7 +36,9 @@ static bool storage_full;
 uint32_t plat_keys(void) { return keys_now; }
 uint32_t plat_millis(void) { return clock_ms; }
 void plat_sleep(uint32_t ms) { clock_ms += ms; }
+static long pushed_rows;   /* (rows sent to the screen) */
 void plat_push(int x, int y, int w, int h, const uint16_t *px) {
+  pushed_rows += h;
   for (int j = 0; j < h; j++)
     for (int i = 0; i < w; i++)
       if (y + j >= 0 && y + j < 240 && x + i >= 0 && x + i < 320) screen[y + j][x + i] = px[j * w + i];
@@ -131,6 +137,45 @@ static int levels(int arena, bool quiet) {
              world_arena_peak(), world_contacts(), (unsigned)g.score, g.pigs, g.state);
   }
   printf("levels: %d, worst peak %d bytes (level %d), %d bad\n", LEVEL_COUNT, worst, worst_level, bad);
+  return bad;
+}
+
+/* ------------------------------------------------------------------ the levels left alone */
+/* each level stands as it is built: five seconds without a shot, how far its objects went, the points and pigs it
+   lost by itself (the levels' numbers are packed with less precision: they must still stand) */
+static int settle(int first, int last, bool quiet) {
+  int bad = 0;
+  float worst = 0;
+  for (int l = first; l <= last && l < LEVEL_COUNT; l++) {
+    if (!game_load(l, arena_mem, ARENA_BYTES)) {
+      printf("settle %d: does not load\n", l);
+      bad++;
+      continue;
+    }
+    static float x0[OBJ_CAP], y0[OBJ_CAP];
+    for (int i = 0; i < g.count; i++) {
+      float a;
+      game_object_pos(i, &x0[i], &y0[i], &a);
+    }
+    int pigs = g.pigs;
+    for (int s = 0; s < 150; s++) game_step();
+    float moved = 0;
+    int far = 0;
+    for (int i = g.first_block; i < g.first_bird; i++) {
+      if (!(g.obj[i].flags & O_ALIVE)) continue;
+      float x, y, a;
+      game_object_pos(i, &x, &y, &a);
+      float d = hypotf(x - x0[i], y - y0[i]);
+      if (d > moved) moved = d, far = i;
+    }
+    if (moved > worst) worst = moved;
+    bool ok = pigs == g.pigs;
+    bad += !ok;
+    if (!quiet || !ok)
+      printf("settle %3d: score %6u pigs %d -> %d, moved at most %.3f m (object %d)%s\n", l, (unsigned)g.score, pigs,
+           g.pigs, moved, far, ok ? "" : "  PIG LOST");
+  }
+  printf("settle: %d levels lost a pig by themselves, objects moved at most %.3f m\n", bad, worst);
   return bad;
 }
 
@@ -403,6 +448,128 @@ static void same(void) {
   printf("same: %d levels played twice alike\n", checked);
 }
 
+/* ------------------------------------------------------------------ the data (tools/shrink.py) */
+/* every picture inside its pixels and colours, at a size the game draws; every level read back, inside the limits
+   data.h gives; the level reader fed damaged and random streams (it must turn them down or read them, never fault) */
+static void data(void) {
+  uint32_t pix_n, pal_n, n_pics;
+  res_section(D_PIXELS, &pix_n);
+  res_section(D_PALETTES, &pal_n);
+  res_section(D_PICTURES, &n_pics);
+  CHECK(n_pics / sizeof(Pic) == PICTURE_COUNT, "the picture table holds PICTURE_COUNT");
+  int small = 0;
+  for (int i = 0; i < PICTURE_COUNT; i++) {
+    const Pic *p = res_pic(i);
+    int bits = p->flags & PIC_2BIT ? 2 : 4;
+    CHECK(p->w > 0 && p->h > 0 && p->k >= 1 && p->k <= 3 && p->flags <= 3, "picture %d: its size", i);
+    CHECK(p->off + ((uint32_t)p->w * p->h * (uint32_t)bits + 7) / 8 <= pix_n, "picture %d: in the pixels", i);
+    CHECK((p->pal + (1u << bits)) * 2 <= pal_n, "picture %d: in the colours", i);
+    small += p->k > 1;
+  }
+  CHECK(small * 2 > PICTURE_COUNT, "most pictures are made smaller (%d of %d)", small, PICTURE_COUNT);
+  for (int t = 0; t < TYPE_COUNT; t++) {
+    const TypeArt *a = res_type_art(t);
+    CHECK(a->first == 0xFFFF || a->first + a->frames <= PICTURE_COUNT, "type %d: its pictures", t);
+    CHECK((a->flying == 0xFFFF || a->flying < PICTURE_COUNT) && (a->power == 0xFFFF || a->power < PICTURE_COUNT),
+          "type %d: its flying pictures", t);
+  }
+  for (int th = 0; th < THEME_COUNT; th++) {
+    const Background *b = res_background(th);
+    CHECK(b->layers <= 8, "theme %d: its layers", th);
+    for (int k = 0; k < b->layers; k++) CHECK(b->layer[k].pic < PICTURE_COUNT && b->layer[k].q > 0, "theme %d", th);
+  }
+  for (int e = 0; e < EPISODE_COUNT; e++) CHECK(res_episode_pic(e) < PICTURE_COUNT, "episode %d: its picture", e);
+  static uint8_t mem[LEVEL_SCRATCH] __attribute__((aligned(8)));
+  int objects = 0;
+  for (int l = 0; l < LEVEL_COUNT; l++) {
+    Level L;
+    bool ok = level_read(l, mem, sizeof mem, &L);
+    CHECK(ok, "level %d reads", l);
+    if (!ok) continue;
+    CHECK(L.n <= MAX_OBJECTS && L.joints <= MAX_JOINTS && L.rects <= MAX_RECTS && L.birds >= 1, "level %d", l);
+    CHECK(res_level(l)->theme < THEME_COUNT && res_level(l)->episode < EPISODE_COUNT, "level %d: theme", l);
+    CHECK(L.cam[2] > L.cam[0] && L.cam[3] > L.cam[1] && L.cam[6] > L.cam[4] && L.cam[7] > L.cam[5], "level %d", l);
+    for (int i = 0; i < L.n; i++)
+      CHECK(L.obj[i].type < TYPE_COUNT && L.obj[i].deg >= 0 && L.obj[i].deg < 360 && fabsf(L.obj[i].x) < 2000 &&
+                fabsf(L.obj[i].y) < 2000, "level %d object %d", l, i);
+    for (int i = L.n - L.birds; i < L.n; i++) {
+      int c = res_type(L.obj[i].type)->cls;
+      CHECK(c >= C_RED && c <= C_EAGLE, "level %d: object %d is a bird", l, i);
+    }
+    objects += L.n;
+  }
+  /* damaged streams: every level's with bytes changed and cut short, then random bytes */
+  uint32_t x = 2463534242u, tried = 0, read = 0;
+  static uint8_t buf[4096];
+  for (int round = 0; round < 40; round++)
+    for (int l = 0; l < LEVEL_COUNT; l++) {
+      uint32_t len;
+      const uint8_t *s = res_level_stream(l, &len);
+      if (len > sizeof buf) len = sizeof buf;
+      memcpy(buf, s, len);
+      x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+      if (round % 3 == 2) {
+        for (uint32_t k = 0; k < len; k++) x ^= x << 13, x ^= x >> 17, x ^= x << 5, buf[k] = (uint8_t)x;
+      } else {
+        for (int k = 0; k < 1 + round % 4; k++) buf[(x >> (8 * k)) % len] ^= (uint8_t)(1 + (x >> 3) % 255);
+      }
+      uint32_t cut = round % 5 == 4 ? (x >> 7) % (len + 1) : len;
+      Level L;
+      if (level_read_stream(buf, cut, mem, sizeof mem, &L)) {
+        read++;
+        CHECK(L.n <= MAX_OBJECTS && L.joints <= MAX_JOINTS && L.rects <= MAX_SCENERY && L.birds <= L.n, "damaged");
+      }
+      tried++;
+    }
+  printf("data: %d pictures, %d levels (%d objects) read back, %u damaged streams (%u read as some level)\n",
+         PICTURE_COUNT, LEVEL_COUNT, objects, tried, read);
+}
+
+/* ------------------------------------------------------------------ frames */
+/* the level as the player aims: only what moves is drawn again (the waiting birds hop now and then: their strips),
+   a still screen not at all, and the main loop sleeps till the next step */
+static void idle(void) {
+  memset(files, 0, sizeof files);
+  clock_ms = 1000;
+  ui_init(arena_mem, ARENA_BYTES, strip);
+  static const uint32_t to_play[] = {KB_OK, 0, KB_OK, 0, KB_OK, 0, KB_OK};
+  for (unsigned k = 0; k < sizeof to_play / sizeof *to_play; k++) {
+    for (int f = 0; f < 10; f++) {
+      ui_frame(f == 0 ? to_play[k] : 0, clock_ms += 17);
+      if (ui_dirty()) ui_draw();
+    }
+  }
+  CHECK(ui_screen() == S_PLAY, "the game reaches a level (screen %d)", ui_screen());
+  long rows0 = 0;
+  uint32_t t0 = 0;
+  int slept = 0;
+  for (int f = 0; f < 1500; f++) {
+    if (f == 900) rows0 = pushed_rows, t0 = clock_ms;
+    ui_frame(0, clock_ms);
+    if (ui_dirty()) {
+      ui_draw();
+      clock_ms += 5;
+    } else {
+      int ms = ui_idle_ms();
+      CHECK(ms >= 0 && ms <= STEP_MS, "a sleep of %d ms", ms);
+      if (f >= 900) slept += ms;
+      clock_ms += ms < 1 ? 1 : ms;
+    }
+  }
+  long rows = pushed_rows - rows0, full = (long)(clock_ms - t0) / STEP_MS * SCREEN_H;
+  CHECK(rows * 4 < full, "a level as the player aims: a quarter of the rows at most (%ld of %ld)", rows, full);
+  CHECK(slept * 2 > (int)(clock_ms - t0), "the loop sleeps most of the time (%d ms of %u)", slept, clock_ms - t0);
+  /* an arrow held: drawn again, whole */
+  long before = pushed_rows;
+  for (int f = 0; f < 30; f++) {
+    ui_frame(KB_UP, clock_ms += 17);
+    if (ui_dirty()) ui_draw();
+  }
+  CHECK(pushed_rows - before >= 5 * SCREEN_H, "aiming draws the level again");
+  printf("idle: %ld rows drawn of %ld (%ld%%) as the player aims, slept %d ms of %u\n", rows, full,
+         full ? 100 * rows / full : 0, slept, clock_ms - t0);
+}
+
 /* ------------------------------------------------------------------ pictures */
 static void shots(const char *dir) {
   char path[256];
@@ -483,6 +650,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc > 3 && !strcmp(argv[1], "view")) return view_level(atoi(argv[3]), argc - 4, argv + 4, argv[2]), 0;
+  if (argc > 1 && !strcmp(argv[1], "settle")) return settle(argc > 2 ? atoi(argv[2]) : 0, argc > 3 ? atoi(argv[3]) : LEVEL_COUNT - 1, false) != 0;
   if (argc > 1 && !strcmp(argv[1], "levels"))
     return levels(argc > 2 ? atoi(argv[2]) * 1024 : ARENA_BYTES, false) != 0;
   if (argc > 1 && !strcmp(argv[1], "bot")) {
@@ -493,6 +661,8 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "fuzz")) return fuzz(argc > 2 ? atoi(argv[2]) : 100, 12345) != 0;
   if (argc > 1 && !strcmp(argv[1], "saves")) return saves(), failures != 0;
   if (argc > 1 && !strcmp(argv[1], "same")) return same(), failures != 0;
+  if (argc > 1 && !strcmp(argv[1], "data")) return data(), failures != 0;
+  if (argc > 1 && !strcmp(argv[1], "idle")) return idle(), failures != 0;
   if (argc > 2 && !strcmp(argv[1], "shots")) return shots(argv[2]), 0;
   if (argc > 2 && !strcmp(argv[1], "level")) {
     int l = atoi(argv[2]);
@@ -512,7 +682,10 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc > 2 && !strcmp(argv[1], "test")) {
+    data();
     CHECK(levels(ARENA_BYTES, true) == 0, "every level loads, plays and ends");
+    CHECK(settle(0, LEVEL_COUNT - 1, true) == 0, "no level loses a pig by itself");
+    idle();
     saves();
     same();
     CHECK(fuzz(60, 777) == 0, "random keys");

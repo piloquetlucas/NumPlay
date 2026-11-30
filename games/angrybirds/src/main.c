@@ -83,7 +83,9 @@ int main(void) {
       if (t0 - now + dt > perf_step_max && perf_frames > 30) perf_step_max = t0 - now + dt;
       perf_frames++;
     } else {
-      plat_sleep(5);
+      /* (nothing to draw: the time till something can change given back, never spun) */
+      int ms = ui_idle_ms();
+      plat_sleep(ms < 1 ? 1 : ms > 20 ? 20 : (uint32_t)ms);
     }
   }
   return plat_end();

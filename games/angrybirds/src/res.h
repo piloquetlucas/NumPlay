@@ -33,24 +33,25 @@ typedef struct {
 } Type;
 
 typedef struct {
-  uint32_t off;
-  uint16_t packed, unpacked;
-  uint32_t silver, gold, eagle;   /* two stars, three stars, the Mighty Eagle's 100 % */
-  uint8_t theme, episode, birds, pad;
-  float cam[8];                   /* the slingshot's view and the castle's: left, top, right, bottom */
+  uint32_t off;                   /* its stream (lvl.c), in D_LEVEL_STREAMS */
+  uint16_t silver, gold, eagle;   /* two stars, three stars, the Mighty Eagle's 100 % (in hundreds of points) */
+  uint8_t theme, episode;
 } LevelInfo;
 
 typedef struct {
-  uint32_t off;                   /* in the pixels: 16 colours, then 4 bits a pixel */
-  uint16_t w, h;
-  int16_t px4, py4;               /* its pivot x 4 */
-  uint16_t flags, pad;            /* flags 1: opaque */
+  uint32_t off;                   /* in D_PIXELS: 4 bits a pixel (2 with PIC_2BIT), rows of w, low bits first */
+  uint16_t w, h;                  /* its own pixels */
+  int16_t px4, py4;               /* its pivot x 4, in its own pixels */
+  uint16_t pal;                   /* its colours (16, or 4 with PIC_2BIT) in D_PALETTES; the first see-through */
+  uint8_t flags;                  /* PIC_* */
+  uint8_t k;                      /* the screen's pixels for one of its own at its size (it was made smaller) */
 } Pic;
+enum { PIC_OPAQUE = 1, PIC_2BIT = 2 };
 
 typedef struct {
   uint16_t pic, flags;            /* flags 1: in front of the world; 2: repeated across */
   float parallax, x, y;           /* x and y: the game's pixels (20 a meter), y up from the ground to its bottom */
-  float q;                        /* its pixels for one of the game's */
+  float q;                        /* its own pixels for one of the game's */
 } Layer;
 typedef struct {
   uint16_t sky, ground, layers, pad;
@@ -84,5 +85,8 @@ const Pic *res_pic(int i);
 const uint16_t *res_pic_palette(const Pic *p);
 const uint8_t *res_pic_pixels(const Pic *p);
 const Background *res_background(int theme);
-const uint8_t *res_level_stream(int level);
+const uint8_t *res_level_stream(int level, uint32_t *len);
+uint32_t res_level_silver(int level);
+uint32_t res_level_gold(int level);
+uint32_t res_level_eagle(int level);
 #endif
