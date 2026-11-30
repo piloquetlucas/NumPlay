@@ -2,6 +2,7 @@
 #include <math.h>
 #include <string.h>
 #include "ship.h"
+#define AU_WORLD_DATA
 #include "world.h"
 
 const char *const ROOM_NAMES[N_ROOMS] = {"Hallway",   "Storage", "Cafeteria", "Reactor",  "Upper Engine",
@@ -63,7 +64,10 @@ V2 ship_move(V2 p, V2 d, float r) {
     for (int it = 0; it < 3; it++) {
       int c = cell_of(p.x, p.y);
       if (c >= 0)
-        for (int i = WALL_START[c]; i < WALL_START[c + 1]; i++) push_out(&p, &WALL_SEGS[WALL_IDX[i]], r);
+        for (int i = wall_start(c); i < wall_start(c + 1); i++) {
+          Seg s = seg_of(&WALL_SEGS[WALL_IDX[i]]);
+          push_out(&p, &s, r);
+        }
       for (int dd = 0; dd < N_DOORS; dd++) {
         if (!door_closed(dd)) continue;
         const DoorRec *D = &DOORS[dd];
@@ -93,7 +97,7 @@ static bool doors_between(V2 a, V2 b) {
   return false;
 }
 
-static bool any_between(V2 a, V2 b, const Seg *segs, const uint16_t *start, const uint16_t *idx, uint16_t *stamp) {
+static bool any_between(V2 a, V2 b, const SegQ *segs, int (*start)(int), const uint16_t *idx, uint16_t *stamp) {
   next_query();
   int x0 = (int)floorf(fminf(a.x, b.x) - GRID_X0), x1 = (int)floorf(fmaxf(a.x, b.x) - GRID_X0);
   int y0 = (int)floorf(fminf(a.y, b.y) - GRID_Y0), y1 = (int)floorf(fmaxf(a.y, b.y) - GRID_Y0);
@@ -108,22 +112,23 @@ static bool any_between(V2 a, V2 b, const Seg *segs, const uint16_t *start, cons
       float mx = GRID_X0 + cx + 0.5f - a.x, my = GRID_Y0 + cy + 0.5f - a.y;
       if (fabsf(mx * dy - my * dx) / l > 0.75f) continue;
       int c = cy * GRID_W + cx;
-      for (int i = start[c]; i < start[c + 1]; i++) {
+      for (int i = start(c), e = start(c + 1); i < e; i++) {
         int s = idx[i];
         if (stamp[s] == query) continue;
         stamp[s] = query;
-        if (cross(a, b, &segs[s])) return true;
+        Seg q = seg_of(&segs[s]);
+        if (cross(a, b, &q)) return true;
       }
     }
   return false;
 }
 
 bool ship_wall_between(V2 a, V2 b) {
-  return any_between(a, b, WALL_SEGS, WALL_START, WALL_IDX, stamp_w) || doors_between(a, b);
+  return any_between(a, b, WALL_SEGS, wall_start, WALL_IDX, stamp_w) || doors_between(a, b);
 }
 
 bool ship_light_between(V2 a, V2 b) {
-  return any_between(a, b, SHADOW_SEGS, SHADOW_START, SHADOW_IDX, stamp_s) || doors_between(a, b);
+  return any_between(a, b, SHADOW_SEGS, shadow_start, SHADOW_IDX, stamp_s) || doors_between(a, b);
 }
 
 int ship_room_at(V2 p) {
@@ -142,13 +147,13 @@ int ship_room_at(V2 p) {
 /* ---- the vision polygon: rays to the light walls' ends and around the circle ---- */
 
 #define MAX_NEAR 160
-static const Seg *near_segs[MAX_NEAR];
+static Seg near_segs[MAX_NEAR];
 static int nnear;
 
 static float ray(V2 o, float dx, float dy, float r) {
   float best = r;
   for (int i = 0; i < nnear; i++) {
-    const Seg *s = near_segs[i];
+    const Seg *s = &near_segs[i];
     float ex = s->x1 - s->x0, ey = s->y1 - s->y0;
     float den = dx * ey - dy * ex;
     if (den > -1e-9f && den < 1e-9f) continue;
@@ -165,7 +170,7 @@ static void add_near(const Seg *s, V2 p, float r) {
   V2 q = closest(p, s);
   float dx = q.x - p.x, dy = q.y - p.y;
   if (dx * dx + dy * dy > r * r) return;
-  near_segs[nnear++] = s;
+  near_segs[nnear++] = *s;
 }
 
 #define MAX_ANG 720
@@ -210,11 +215,12 @@ int ship_vision(V2 p, float r, float *out, int max) {
   for (int cy = y0; cy <= y1; cy++)
     for (int cx = x0; cx <= x1; cx++) {
       int c = cy * GRID_W + cx;
-      for (int i = SHADOW_START[c]; i < SHADOW_START[c + 1]; i++) {
+      for (int i = shadow_start(c), e = shadow_start(c + 1); i < e; i++) {
         int s = SHADOW_IDX[i];
         if (stamp_s[s] == query) continue;
         stamp_s[s] = query;
-        add_near(&SHADOW_SEGS[s], p, r);
+        Seg q = seg_of(&SHADOW_SEGS[s]);
+        add_near(&q, p, r);
       }
     }
   for (int d = 0; d < N_DOORS; d++)
@@ -224,7 +230,7 @@ int ship_vision(V2 p, float r, float *out, int max) {
   const int CIRCLE = 72;
   for (int k = 0; k < CIRCLE; k++) angs[na++] = -3.14159265f + 6.2831853f * k / CIRCLE;
   for (int i = 0; i < nnear && na + 6 <= MAX_ANG; i++) {
-    const Seg *s = near_segs[i];
+    const Seg *s = &near_segs[i];
     for (int e = 0; e < 2; e++) {
       float ex = (e ? s->x1 : s->x0) - p.x, ey = (e ? s->y1 : s->y0) - p.y;
       if (ex * ex + ey * ey > r * r) continue;

@@ -64,7 +64,7 @@ void art_lineup(const uint8_t *who, int n, float t) {
 
 void art_meeting_bg(void) {
   gfx_fill(0, gfx_y0, SCREEN_W, BAND, rgb565(0x10141C), 256);
-  gfx_tiles((const TilePic *)unpacked(BLOB_MEETING, 0), 160, 114);
+  gfx_spr(pic(PIC_MEETING), 160, 114, false, NULL, 256);
   gfx_text(FONT_BIG, 150, 35, "Who Is The Impostor?", 0xFFFF, 0x0000, 1, 1);
 }
 
@@ -83,7 +83,7 @@ void art_plate(int x, int y, int i, bool sel, bool voted, bool dead) {
 }
 
 void art_vote_icon(int x, int y, int color, bool anon) {
-  static uint16_t gray[256];
+  static uint16_t gray[N_MIX];
   if (anon && !gray[1]) gfx_mix_palette(gray, 0x8C8C8C, 0x505050, 0x95CADC);
   gfx_spr(pic(PIC_VOTE_ICON), x, y, false, anon ? gray : color_pal[color], 256);
 }
@@ -108,19 +108,21 @@ static void flames(float t, float len) {
   if (k < 0) k = 0;
   int h = (int)(73 * k);
   gfx_fill(0, 120 - h, SCREEN_W, 2 * h, 0x0000, 256);
-  const TilePic *bg = (const TilePic *)unpacked(BLOB_KILLBG, 0);
-  if (h > 2) {
+  const Pic *bg = pic(PIC_KILLBG);
+  if (h > 2 && bg) {
     /* (the band's middle rows, as many as it is open) */
     int y0 = 120 - h > gfx_y0 ? 120 - h : gfx_y0, y1 = 120 + h < gfx_y0 + BAND ? 120 + h : gfx_y0 + BAND;
     if (y0 < y1) {
-      int save = gfx_y0;
-      (void)save;
+      const uint8_t *px = pic_px(bg), *al = pic_alpha(bg);
+      const uint16_t *pal = pic_pal(bg);
       for (int y = y0; y < y1; y++) {
         int sy = 73 + (int)((y - 120) / k);
+        if ((unsigned)sy >= bg->h) continue;
         uint16_t *row = gfx_band + (y - gfx_y0) * SCREEN_W;
-        for (int x = 0; x < SCREEN_W; x++) {
-          int c = tile_px(bg, x, sy);
-          if (c >= 0) row[x] = (uint16_t)c;
+        int w = bg->w < SCREEN_W ? bg->w : SCREEN_W;
+        for (int x = 0; x < w; x++) {
+          unsigned i = pic_index(bg, px, x, sy);
+          if (al[i] >= 128) row[x] = pal[i];
         }
       }
     }
@@ -143,8 +145,8 @@ void art_kill(float t) {
   if (f > 23) f = 23;
   const uint8_t *keep = gfx_mix_alpha;
   gfx_mix_alpha = (const uint8_t *)blob(BLOB_KMIX) + 3;
-  gfx_spr((const Pic *)unpacked(PIC_KILL_VICTIM + f, 2), 178, 128, false, kp[1], 256);
-  gfx_spr((const Pic *)unpacked(PIC_KILL_IMP + f, 1), 178, 128, false, kp[0], 256);
+  gfx_spr(pic_in(PIC_KILL_VICTIM + f, 2), 178, 128, false, kp[1], 256);
+  gfx_spr(pic_in(PIC_KILL_IMP + f, 1), 178, 128, false, kp[0], 256);
   gfx_mix_alpha = keep;
 }
 
@@ -160,7 +162,7 @@ void art_report(float t) {
   } else {
     gfx_pic(pic(PIC_UI_BEFOREVOTING_EMTEXT), 104, 120, s, s, 0, NULL, 256);
     gfx_spr(pic(PIC_IDLE_BIG), 232, 124, true, color_pal[g.p[g.caller].color], 256);
-    gfx_spr(pic(PIC_UI_REPORTED), 206, 116, true, NULL, 256);
+    gfx_spr(pic(PIC_UI_REPORTED_FLAMES), 206, 116, true, NULL, 256);
   }
 }
 

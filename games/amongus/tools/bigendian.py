@@ -1,10 +1,10 @@
 """data.bin for a big-endian calculator (the Casio fx-CG50's SuperH): python3 bigendian.py data.bin data.h out.bin
 
-The game reads its pictures', fonts' and tiled pictures' numbers in place (src/res.h): a picture's head and colours,
-a glyph's, a tiled picture's head, tile numbers and each tile's colours. pack.py writes them little-endian; here they
-are turned around, in the packed blobs too (unpacked, turned, packed again as pack.py's zpack does, the offsets moved
-with them). What the game reads a byte at a time (data.bin's table, a packed blob's size, the pixels, the glyphs'
-bits, the masks, the mix tables) stays as it is."""
+The game reads some numbers of its pictures and fonts in place (src/res.h): a picture's head and colours, a glyph's
+offset, the ship's head and colours. tools/shrink.py writes them little-endian; here they are turned around, in the
+packed blobs too (unpacked, turned, packed again as shrink.py's zpack does, the offsets moved with them). What the
+game reads a byte at a time (data.bin's tables, a packed blob's size, the ship's block offsets, the pixels, the
+glyphs' bits, the masks, the mix tables) stays as it is."""
 import re
 import struct
 import sys
@@ -26,30 +26,17 @@ class Turner:
             struct.pack_into(">" + fmt, self.b, pos + i * s.size, *s.unpack_from(self.b, pos + i * s.size))
 
 
-def pic(b):
-    t = Turner(b)
-    n, flags = b[8] or 256, b[9]
-    t("HHhhBBH", 0)
+def font(t, at):
+    first, count = t.b[at], t.b[at + 1]
+    for k in range(count):
+        t("H", at + 4 + 8 * k + 6)
+
+
+def pic_at(t, at):
+    n, flags = t.b[at + 8] or 256, t.b[at + 9]
+    t("HHhh", at)
     if not flags & P_MIX:
-        t("H", 12, n)
-    return t.b
-
-
-def font(b):
-    t = Turner(b)
-    t("BBbbBBHI", 4, b[1])
-    return t.b
-
-
-def tiles(b):
-    t = Turner(b)
-    tw, th, _, _, off = struct.unpack_from("<HHhhI", b)
-    assert (len(b) - off) % 160 == 0
-    t("HHhhI", 0)
-    t("H", 12, tw * th)
-    for k in range(off, len(b), 160):
-        t("16H", k)
-    return t.b
+        t("H", at + 12, n)
 
 
 def unzip(z):
@@ -60,47 +47,60 @@ def unzip(z):
     return raw
 
 
-def zpack(blob):   # (pack.py's)
-    c = zlib.compressobj(9, zlib.DEFLATED, -15)
-    z = struct.pack("<I", len(blob)) + c.compress(blob) + c.flush()
-    return z + b"\0" * (-len(z) % 4)
+def zpack(raw):   # (shrink.py's)
+    c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
+    return c.compress(raw) + c.flush()
 
 
 def convert(b, h):
-    assert b[:4] == b"AUSD", "not an Among Us data.bin"
-    npics, nfonts, n = struct.unpack_from("<III", b, 4)
-    assert (npics, nfonts) == (h["N_PICS"], h["N_FONTS"])
-    offs = list(struct.unpack_from(f"<{n}I", b, 16)) + [len(b)]
-    blobs = [b[offs[i]:offs[i + 1]] for i in range(n)]
-    packed = {h["BLOB_MEETING"], h["BLOB_KILLBG"]} | {v for k, v in h.items() if k.startswith("BLOB_MG_")}
-    tiled = packed | {h["BLOB_SHIP"]}
-    for part in [k[7:] for k in h if k.startswith("N_KILL_")]:
-        packed |= set(range(h["PIC_KILL_" + part], h["PIC_KILL_" + part] + h["N_KILL_" + part]))
+    assert b[:4] == b"AUS2", "not an Among Us data.bin"
+    n, npics = struct.unpack_from("<II", b, 4)
+    assert npics == h["N_PICS"]
+    offs = list(struct.unpack_from(f"<{n + 1}I", b, 16))
+    packed = [o >> 31 for o in offs[:n]]
+    starts = [o & 0x7FFFFFFF for o in offs]
+    dir_at = 16 + 4 * (n + 1)
+    picdir = struct.unpack_from(f"<{npics}I", b, dir_at)
+    pics_in = {}
+    for e in picdir:
+        if e != 0xFFFFFFFF:
+            pics_in.setdefault(e >> 20, set()).add(e & 0xFFFFF)
     out = []
-    for i, blob in enumerate(blobs):
-        raw = unzip(blob) if i in packed else blob
-        if i < npics:
-            raw = pic(raw)
-        elif i < npics + nfonts:
-            raw = font(raw)
-        elif i in tiled:
-            raw = tiles(raw)
-        out.append(zpack(bytes(raw)) if i in packed else bytes(raw))
-    head = bytearray(b[:16])
-    pos, body, offs = 16 + 4 * n, bytearray(), []
-    for blob in out:
+    for i in range(n):
+        blob = b[starts[i]:starts[i + 1]]
+        raw = unzip(blob) if packed[i] else blob
+        t = Turner(raw)
+        for at in sorted(pics_in.get(i, ())):
+            pic_at(t, at)
+        if i == h["CORE_BLOB"]:
+            for at in h["CORE_FONT"]:
+                font(t, at)
+        if i == h["BLOB_SHIP"]:
+            t("H", 0, 4 + h["SHIP_COLORS"])
+        raw = bytes(t.b)
+        if packed[i]:
+            z = struct.pack("<I", len(raw)) + zpack(raw)
+            out.append(z + b"\0" * (-len(z) % 4))
+        else:
+            out.append(raw)
+    pos = dir_at + 4 * npics
+    body, new = bytearray(), []
+    for k, blob in enumerate(out):
         body += b"\0" * (-(pos + len(body)) % 4)
-        offs.append(pos + len(body))
+        new.append((pos + len(body)) | (0x80000000 if packed[k] else 0))
         body += blob
-    return bytes(head + struct.pack(f"<{n}I", *offs) + body)
+    body += b"\0" * (-(pos + len(body)) % 4)
+    new.append(pos + len(body))
+    return bytes(b[:16] + struct.pack(f"<{n + 1}I", *new) + b[dir_at:pos] + body)
 
 
 def numbers(path):
     h = {}
     for line in open(path):
-        m = re.match(r"#define (\w+) (-?\d+)$", line.strip())
+        m = re.match(r"#define (\w+) (-?\d+(, -?\d+)*)(\s|$)", line.strip())
         if m:
-            h[m.group(1)] = int(m.group(2))
+            v = [int(x) for x in m.group(2).split(",")]
+            h[m.group(1)] = v if len(v) > 1 else v[0]
     return h
 
 

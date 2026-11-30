@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Packs Among Us' src/data.bin, src/data.h and src/world.h from the art taken out of the game (REF), read only:
+"""Packs Among Us' art/full.bin, art/full.h (the art at full size, for tools/shrink.py) and src/world.h from the art taken out of the game (REF), read only:
 
     python3 -I tools/pack.py REF
 
@@ -9,6 +9,7 @@ Python 3 with Pillow and NumPy."""
 import json
 import math
 import os
+import re
 import struct
 import sys
 import zlib
@@ -18,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "src")
+ART = os.path.join(HERE, "..", "art")
 REF = sys.argv[1] if len(sys.argv) > 1 else "."
 PPU = 40.0
 
@@ -319,10 +321,17 @@ def make_world(m, out):
     for name, segs, margin in (("WALL", walls, 0.35), ("SHADOW", shadows, 0.05)):
         start, idx = seg_grid(segs, gx0, gy0, gw, gh, margin)
         w("#define N_%s %d" % (name, len(segs)))
-        w("static const Seg %s_SEGS[%d] = {%s};" % (name, len(segs), ", ".join(
-            "{%s, %s, %s, %s}" % tuple(fl(v) for v in s) for s in segs)))
-        w("static const uint16_t %s_START[%d] = {%s};" % (name, len(start), ", ".join(map(str, start))))
+        w("static const SegQ %s_SEGS[%d] = {%s};" % (name, len(segs), ", ".join(
+            "{%d, %d, %d, %d}" % tuple(round(v * 1000) for v in s) for s in segs)))
+        # (where each cell's segments start: each row's start, then each cell's from it, a byte)
+        rows = [start[r * gw] for r in range(gh)] + [start[gh * gw]]
+        cells = [start[c] - rows[c // gw] for c in range(gw * gh)] + [0]
+        assert max(cells) < 256
+        w("static const uint16_t %s_ROW[%d] = {%s};" % (name, len(rows), ", ".join(map(str, rows))))
+        w("static const uint8_t %s_CELL[%d] = {%s};" % (name, len(cells), ", ".join(map(str, cells))))
         w("static const uint16_t %s_IDX[%d] = {%s};" % (name, len(idx), ", ".join(map(str, idx))))
+        w("/* where cell c's segments start in %s_IDX (they end where c + 1's start) */" % name)
+        w("static inline int %s_start(int c) { return %s_ROW[c / GRID_W] + %s_CELL[c]; }" % (name.lower(), name, name))
     # doors
     w("#define N_DOORS %d" % len(doors))
     w("static const DoorRec DOORS[%d] = {%s};" % (len(doors), ", ".join(
@@ -449,7 +458,17 @@ def make_world(m, out):
         "{%s, %s, %s, %s}" % (fl(c["x"] + c["off"][0]), fl(c["y"] + c["off"][1]), fl(c["size"]), fl(c["aspect"]))
         for c in cams)))
     w("#endif")
-    open(out, "w").write("\n".join(lines) + "\n")
+    # (each table defined once, in the file that defines AU_WORLD_DATA: ship.c; declared everywhere else)
+    out_lines = []
+    for l in lines:
+        m = re.match(r"static const (\w+) (\w+)\[(\d+)\] = (.*);$", l)
+        if m:
+            out_lines.append("extern const %s %s[%s];" % m.groups()[:3])
+            out_lines.append("#ifdef AU_WORLD_DATA\nconst %s %s[%s] = %s;\n#endif" % m.groups())
+        else:
+            out_lines.append(l)
+    out_lines[out_lines.index('#include "ship.h"')] += "\n/* (the tables are defined once, where AU_WORLD_DATA is defined: ship.c) */"
+    open(out, "w").write("\n".join(out_lines) + "\n")
 
 
 KIND = {"task": 0, "MapRoomConsole": 1, "EmergencyConsole": 2, "SurvConsole": 3}
@@ -626,8 +645,10 @@ def main():
         offs.append(pos + len(body))
         body += b
     out = head + struct.pack("<%dI" % len(offs), *offs) + body
-    open(os.path.join(SRC, "data.bin"), "wb").write(out)
-    with open(os.path.join(SRC, "data.h"), "w") as f:
+    # (the art at full size: tools/shrink.py makes the game's src/data.bin and src/data.h from it)
+    os.makedirs(ART, exist_ok=True)
+    open(os.path.join(ART, "full.bin"), "wb").write(out)
+    with open(os.path.join(ART, "full.h"), "w") as f:
         f.write("/* Among Us: what's in data.bin (made by tools/pack.py) */\n#ifndef AU_DATA_H\n#define AU_DATA_H\n")
         f.write("#include <stdint.h>\n")
         f.write("#define N_PICS %d\n#define N_FONTS %d\n" % (len(pics.blobs), len(fonts)))

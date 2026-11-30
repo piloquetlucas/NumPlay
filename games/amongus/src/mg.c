@@ -13,7 +13,7 @@ void hud_keys(const char *s);
 #define BLACK 0x0000
 
 void mg_keys(const char *s) { hud_keys(s); }
-void mg_bg(int blob_id) { gfx_tiles((const TilePic *)unpacked(blob_id, 0), MG_X, MG_Y); }
+void mg_bg(int id) { gfx_spr(pic(id), MG_X, MG_Y, false, NULL, 256); }
 void mg_status(const char *s, int y, uint16_t c) { gfx_text(FONT_MID, MG_X, y, s, c, BLACK, 1, 1); }
 
 static int kind_of(int cons, int task) {
@@ -62,6 +62,7 @@ void mg_open(int cons, int task) {
 }
 
 bool mg_blocks_move(void) { return g.overlay != O_NONE; }
+bool mg_cams_open(void) { return g.overlay == O_TASK && M->kind == MG_CAMS; }
 
 void mg_finish(void) {
   if (M->done) return;
@@ -95,7 +96,7 @@ void mg_tick(uint32_t keys, uint32_t pressed) {
 }
 
 void mg_draw(void) {
-  view_draw();
+  /* (over the ship drawn by draw_band) */
   gfx_fill(0, gfx_y0, SCREEN_W, BAND, BLACK, 110);
   if (M->kind <= MG_COURSE) draw1();
   else mg2_draw();
@@ -142,7 +143,7 @@ static void card_tick(uint32_t keys, uint32_t pressed) {
 }
 
 static void card_draw(void) {
-  mg_bg(BLOB_MG_CARD);
+  mg_bg(PIC_BG_CARD);
   if (M->phase == 0) {
     gfx_spr(pic(PIC_MG_CARD_CARD), MG_CARD_CARD_X, MG_CARD_CARD_Y, false, NULL, 256);
     gfx_spr(pic(PIC_MG_CARD_FRONT), MG_CARD_FRONT_X, MG_CARD_FRONT_Y, false, NULL, 256);
@@ -207,7 +208,7 @@ static void wire(int y0, int x1, int y1, uint32_t col) {
 }
 
 static void wires_draw(void) {
-  mg_bg(BLOB_MG_WIRES);
+  mg_bg(PIC_BG_WIRES);
   for (int k = 0; k < 4; k++) {
     int ly = MG_WIRES_HEAD_XY[k][1], ry = MG_WIRES_RNODE_XY[k][1];
     uint32_t lc = WIRE_COLORS[M->order[k]], rc = WIRE_COLORS[M->order[4 + k]];
@@ -307,7 +308,7 @@ static void ast_tick(uint32_t keys, uint32_t pressed) {
 }
 
 static void ast_draw(void) {
-  mg_bg(BLOB_MG_ASTEROIDS);
+  mg_bg(PIC_BG_ASTEROIDS);
   for (int k = 0; k < 10; k++) {
     const Thing *a = &M->th[k];
     if (!a->on) continue;
@@ -344,7 +345,7 @@ static void align_tick(uint32_t keys) {
 }
 
 static void align_draw(void) {
-  mg_bg(BLOB_MG_ALIGN);
+  mg_bg(PIC_BG_ALIGN);
   float y = M->a * PX_PER_UNIT;
   /* the engine turns with the slider */
   gfx_pic(pic(PIC_MG_ALIGN_ENGINE), MG_ALIGN_ENGINE_X, MG_ALIGN_ENGINE_Y, 1, 1, -M->a * 0.2f, NULL, 256);
@@ -387,7 +388,7 @@ static void scan_tick(void) {
 }
 
 static void scan_draw(void) {
-  mg_bg(BLOB_MG_SCAN);
+  mg_bg(PIC_BG_SCAN);
   const Player *P = &g.p[g.me];
   char b[64];
   if (M->phase == 0) snprintf(b, sizeof b, "Waiting for %s...", COLOR_NAMES[g.p[M->sel].color]);
@@ -441,7 +442,7 @@ static void sample_tick(uint32_t pressed) {
 }
 
 static void sample_draw(void) {
-  mg_bg(BLOB_MG_SAMPLE);
+  mg_bg(PIC_BG_SAMPLE);
   const Task *t = &g.p[g.me].tasks[M->task];
   /* the tubes, filled from left to right */
   int filled = M->phase == 1 ? (int)(M->b / 2 * 5.99f) : M->phase >= 2 ? 5 : 0;
@@ -491,7 +492,7 @@ static void fuel_draw(void) {
     int h = (int)(M->b * 116);
     gfx_fill(146, 168 - h, 26, h, rgb565(0xC4AA14), 256);
   }
-  mg_bg(can ? BLOB_MG_FUEL1 : BLOB_MG_FUEL2);
+  mg_bg(can ? PIC_BG_FUEL1 : PIC_BG_FUEL2);
   gfx_spr(pic(PIC_MG_FUEL1_BUTTON), MG_FUEL1_BUTTON_X, MG_FUEL1_BUTTON_Y, false, NULL, 256);
   gfx_spr(pic(PIC_MG_FUEL1_LIGHT), MG_FUEL1_LIGHT_X, MG_FUEL1_LIGHT_Y, false, NULL, 256);
   if (!M->done) gfx_spr_tint(pic(PIC_MG_FUEL1_LIGHT), MG_FUEL1_LIGHT_X, MG_FUEL1_LIGHT_Y, BLACK, 140);
@@ -545,7 +546,7 @@ static void simon_tick(uint32_t pressed) {
 }
 
 static void simon_draw(void) {
-  mg_bg(BLOB_MG_SIMON);
+  mg_bg(PIC_BG_SIMON);
   const Task *t = &g.p[g.me].tasks[M->task];
   int round = t->step;
   const float S = 1.35f * PX_PER_UNIT;
@@ -615,7 +616,7 @@ static void garbage_tick(uint32_t keys) {
 }
 
 static void garbage_draw(void) {
-  mg_bg(BLOB_MG_GARBAGE);
+  mg_bg(PIC_BG_GARBAGE);
   for (int k = 0; k < 12; k++) {
     const Thing *a = &M->th[k];
     if (!a->on) continue;
@@ -638,7 +639,7 @@ static void upload_tick(uint32_t pressed) {
 }
 
 static void upload_draw(void) {
-  mg_bg(BLOB_MG_UPLOAD);
+  mg_bg(PIC_BG_UPLOAD);
   const Task *t = &g.p[g.me].tasks[M->task];
   bool up = t->step == 1;
   int fr = M->phase ? (M->b < 0.2f ? (int)(M->b * 20) : 4) : 0;
@@ -696,7 +697,7 @@ static void calib_tick(uint32_t pressed) {
 }
 
 static void calib_draw(void) {
-  mg_bg(BLOB_MG_CALIBRATE);
+  mg_bg(PIC_BG_CALIBRATE);
   static const int16_t SP[3][2] = {{MG_CALIBRATE_SPIN1_X, MG_CALIBRATE_SPIN1_Y},
                                    {MG_CALIBRATE_SPIN2_X, MG_CALIBRATE_SPIN2_Y},
                                    {MG_CALIBRATE_SPIN3_X, MG_CALIBRATE_SPIN3_Y}};
@@ -744,7 +745,7 @@ static void course_tick(uint32_t keys) {
 }
 
 static void course_draw(void) {
-  mg_bg(BLOB_MG_COURSE);
+  mg_bg(PIC_BG_COURSE);
   for (int k = 0; k < 3; k++) {
     float x0 = M->v[2 * k], y0 = M->v[2 * k + 1], x1 = M->v[2 * k + 2], y1 = M->v[2 * k + 3];
     float l = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));

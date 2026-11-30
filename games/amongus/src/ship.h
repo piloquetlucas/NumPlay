@@ -11,6 +11,11 @@ typedef struct {
 typedef struct {
   float x0, y0, x1, y1;
 } Seg;
+/* a wall in thousandths of a unit (the tables of walls) */
+typedef struct {
+  int16_t x0, y0, x1, y1;
+} SegQ;
+static inline Seg seg_of(const SegQ *q) { return (Seg){q->x0 * 0.001f, q->y0 * 0.001f, q->x1 * 0.001f, q->y1 * 0.001f}; }
 typedef struct {
   float x, y;
   uint8_t room, front;   /* front: a door across a hallway seen from the front (else from the side) */

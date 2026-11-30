@@ -256,7 +256,7 @@ int main(int argc, char **argv) {
   const char *scene_name = NULL;
   float at_x = 1e9f, at_y = 0;
   uint32_t seed = 0;
-  bool fuzz = false, draw = false, shot_end = false, walled = false, solving = false, do_rules = false;
+  bool fuzz = false, draw = false, shot_end = false, walled = false, solving = false, do_rules = false, do_assets = false;
   const char *out = "build/shots";
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--frames")) frames = atoi(argv[++i]);
@@ -279,6 +279,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--shot-end")) shot_end = true;
     else if (!strcmp(argv[i], "--solve")) solving = true;
     else if (!strcmp(argv[i], "--rules")) do_rules = true;
+    else if (!strcmp(argv[i], "--assets")) do_assets = true;
     else if (!strcmp(argv[i], "--fuzz")) fuzz = true, frng = (uint32_t)atoi(argv[++i]) * 2654435761u + 1;
     else if (!strcmp(argv[i], "--shots")) {
       const char *s = argv[++i];
@@ -300,6 +301,10 @@ int main(int argc, char **argv) {
   if (do_rules) {
     int rules(void);
     return rules() ? 1 : 0;
+  }
+  if (do_assets) {
+    int assets(void);
+    return assets() ? 1 : 0;
   }
   printf("LOADED screen %d back %d t %.3f me (%.3f,%.3f) players %d color %d bots %d\n", g.screen, g.back_screen, g.t,
          g.p[g.me].pos.x, g.p[g.me].pos.y, g.nplayers, g.opt.color, g.opt.bots);

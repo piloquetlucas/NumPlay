@@ -48,28 +48,40 @@ int main(void) {
 #ifdef PERF_SCENE
   perf_scene(PERF_SCENE);
 #endif
-  /* the game's fixed 30 ticks a second (TimeManager's Fixed Timestep), at most 3 a drawing */
+  /* the game's fixed 30 ticks a second (TimeManager's Fixed Timestep), at most 3 a drawing. Between ticks the CPU
+   * sleeps. The menus over the stars (settings, How to Play, pause) only redraw when a key changes, their screen
+   * changes, or every fourth tick (their stars drift slowly); the title at 15 frames a second */
   uint32_t next = plat_millis() * 3;   /* in thirds of a millisecond: 100 a tick */
+  uint32_t last_keys = ~0u;
+  int last_screen = -1, since = 0;
   while (game_running) {
     int n = 0;
-    uint32_t now = plat_millis() * 3;
+    uint32_t now = plat_millis() * 3, keys = 0;
     while ((int32_t)(now - next) >= 0 && n < 3 && game_running) {
-      game_tick(plat_keys());
+      keys = plat_keys();
+      game_tick(keys);
       next += 100;
       n++;
     }
     if (!game_running) break;
     if ((int32_t)(now - next) > 300) next = now;   /* far behind: do not rush */
     if (n) {
-      uint32_t t0 = plat_millis();
-      game_draw();
-      uint32_t dt = plat_millis() - t0;
-      if (dt > perf_max && perf_frames > 30) perf_max = dt;
-      if (dt > 33 && perf_frames > 30) perf_slow++;
-      perf_frames++;
-    } else {
-      plat_sleep(1);
+      since += n;
+      bool calm = g.screen == S_LOBBY || g.screen == S_HOWTO || g.screen == S_PAUSE;
+      int every = calm ? 4 : g.screen == S_TITLE ? 2 : 1;
+      if (keys != last_keys || g.screen != last_screen || since >= every) {
+        last_keys = keys, last_screen = g.screen, since = 0;
+        uint32_t t0 = plat_millis();
+        game_draw();
+        uint32_t dt = plat_millis() - t0;
+        if (dt > perf_max && perf_frames > 30) perf_max = dt;
+        if (dt > 33 && perf_frames > 30) perf_slow++;
+        perf_frames++;
+      }
     }
+    /* asleep until the next tick */
+    now = plat_millis() * 3;
+    if ((int32_t)(next - now) > 0) plat_sleep((next - now + 2) / 3);
   }
   return plat_end();
 }

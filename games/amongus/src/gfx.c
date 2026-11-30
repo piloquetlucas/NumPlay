@@ -1,6 +1,9 @@
 /* Among Us: drawing (see gfx.h). */
 #include <math.h>
 #include <string.h>
+#ifdef HOST
+#include <stdio.h>
+#endif
 #include "gfx.h"
 
 uint16_t *gfx_band;
@@ -13,11 +16,16 @@ void gfx_init(uint16_t *band) {
 }
 
 void gfx_frame(void (*draw)(void)) {
+  res_bank_loads = 0;
   for (int y = 0; y < SCREEN_H; y += BAND) {
     gfx_y0 = y;
     draw();
     plat_push(0, y, SCREEN_W, BAND, gfx_band);
   }
+#ifdef HOST
+  /* (a screen draws from one bank: two in a frame would unpack them again and again) */
+  if (res_bank_loads > 1) fprintf(stderr, "ERROR: %d banks unpacked in one frame\n", res_bank_loads);
+#endif
 }
 
 /* the game's player shader: red is the body, green the visor, blue the shadow */
@@ -38,14 +46,6 @@ void gfx_mix_palette_of(int table, int n, uint16_t *pal, uint32_t body, uint32_t
   }
 }
 
-static inline unsigned px_at(const Pic *p, const uint8_t *px, int x, int y) {
-  if (p->flags & P_4BIT) {
-    uint8_t b = px[y * ((p->w + 1) >> 1) + (x >> 1)];
-    return x & 1 ? b & 15 : b >> 4;
-  }
-  return px[y * p->w + x];
-}
-
 void gfx_spr_clip(const Pic *p, int x, int y, bool flip, const uint16_t *pal, int alpha, int cx0, int cy0, int cx1,
                   int cy1) {
   if (!p) return;
@@ -63,18 +63,30 @@ void gfx_spr_clip(const Pic *p, int x, int y, bool flip, const uint16_t *pal, in
   const uint8_t *al = p->flags & P_MIX ? gfx_mix_alpha : pic_alpha(p);
   const uint16_t *pl = pal ? pal : pic_pal(p);
   const uint8_t *px = pic_px(p);
-  bool four = p->flags & P_4BIT;
+  int bpp = pic_bpp(p), s = p->scale, stride = pic_stride(p);
   int astep = (p->flags & P_MIX) ? 4 : 1;
+  bool solid = alpha >= 256;
+  /* the first stored column, and how many screen pixels of it are left going right (or left, mirrored) */
+  int m = flip ? p->w - 1 - c0 : c0, sc0 = m / s, left0 = flip ? m - sc0 * s + 1 : s - (m - sc0 * s);
+  int dir = flip ? -1 : 1;
   for (int r = r0; r < r1; r++) {
     uint16_t *row = gfx_band + (y0 + r - gfx_y0) * SCREEN_W + x0;
-    const uint8_t *src = px + r * (four ? (p->w + 1) >> 1 : p->w);
-    for (int c = c0; c < c1; c++) {
-      int sc = flip ? p->w - 1 - c : c;
-      unsigned i = four ? (sc & 1 ? src[sc >> 1] & 15 : src[sc >> 1] >> 4) : src[sc];
+    const uint8_t *src = px + (s == 1 ? r : r / s) * stride;
+    int sc = sc0, left = left0;
+    for (int c = c0; c < c1;) {
+      int n = left < c1 - c ? left : c1 - c;
+      unsigned i = px_get(src, sc, bpp);
       unsigned a = al[i * astep];
-      if (!a) continue;
-      if (a >= 250 && alpha >= 256) row[c] = pl[i];
-      else row[c] = blend(row[c], pl[i], (int)(a * (unsigned)alpha >> 8));
+      if (a) {
+        if (a >= 250 && solid) {
+          uint16_t v = pl[i];
+          for (int k = 0; k < n; k++) row[c + k] = v;
+        } else {
+          int aa = (int)(a * (unsigned)alpha >> 8);
+          for (int k = 0; k < n; k++) row[c + k] = blend(row[c + k], pl[i], aa);
+        }
+      }
+      c += n, sc += dir, left = s;
     }
   }
 }
@@ -99,7 +111,7 @@ void gfx_spr_tint_flip(const Pic *p, int x, int y, bool flip, uint16_t col, int 
     for (int c = 0; c < p->w; c++) {
       int xx = x0 + c;
       if ((unsigned)xx >= SCREEN_W) continue;
-      unsigned a = al[px_at(p, px, flip ? p->w - 1 - c : c, r) * astep];
+      unsigned a = al[pic_index(p, px, flip ? p->w - 1 - c : c, r) * astep];
       if (a > 128) row[xx] = blend(row[xx], col, alpha);
     }
   }
@@ -125,63 +137,28 @@ void gfx_pic(const Pic *p, float x, float y, float sx, float sy, float angle, co
   int xa = (int)floorf(minx), xb = (int)ceilf(maxx);
   if (xa < 0) xa = 0;
   if (xb > SCREEN_W) xb = SCREEN_W;
+  if (xa >= xb) return;
   const uint8_t *al = p->flags & P_MIX ? gfx_mix_alpha : pic_alpha(p);
   int astep = (p->flags & P_MIX) ? 4 : 1;
   const uint16_t *pl = pal ? pal : pic_pal(p);
   const uint8_t *px = pic_px(p);
-  /* screen to picture: u = ((X-x) c + (Y-y) s) / sx + ox */
+  /* screen to picture: u = ((X-x) c + (Y-y) s) / sx + ox, v = (-(X-x) s + (Y-y) c) / sy + oy: along a row both move
+   * by a constant step, in 16.16 fixed point */
+  int32_t du = (int32_t)(c / sx * 65536), dv = (int32_t)(-s / sy * 65536);
+  uint32_t w = p->w, h = p->h;
   for (int yy = ya; yy < yb; yy++) {
     uint16_t *row = gfx_band + (yy - gfx_y0) * SCREEN_W;
-    float fy = yy + 0.5f - y;
-    for (int xx = xa; xx < xb; xx++) {
-      float fx = xx + 0.5f - x;
-      int u = (int)floorf((fx * c + fy * s) / sx + p->ox), v = (int)floorf((-fx * s + fy * c) / sy + p->oy);
-      if ((unsigned)u >= p->w || (unsigned)v >= p->h) continue;
-      unsigned i = px_at(p, px, u, v);
+    float fy = yy + 0.5f - y, fx = xa + 0.5f - x;
+    int32_t u = (int32_t)floorf(((fx * c + fy * s) / sx + p->ox) * 65536);
+    int32_t v = (int32_t)floorf(((-fx * s + fy * c) / sy + p->oy) * 65536);
+    for (int xx = xa; xx < xb; xx++, u += du, v += dv) {
+      uint32_t ui = (uint32_t)(u >> 16), vi = (uint32_t)(v >> 16);
+      if (ui >= w || vi >= h) continue;
+      unsigned i = pic_index(p, px, (int)ui, (int)vi);
       unsigned a = al[i * astep];
       if (!a) continue;
       if (a >= 250 && alpha >= 256) row[xx] = pl[i];
       else row[xx] = blend(row[xx], pl[i], (int)(a * (unsigned)alpha >> 8));
-    }
-  }
-}
-
-void gfx_tiles(const TilePic *s, int x, int y) {
-  const uint16_t *map = tile_map(s);
-  x -= s->ox, y -= s->oy;
-  int y0 = gfx_y0 - y, y1 = y0 + BAND;   /* the band's rows in the picture */
-  if (y1 <= 0 || y0 >= s->th * 16) return;
-  int ty0 = y0 < 0 ? 0 : y0 >> 4, ty1 = (y1 - 1) >> 4;
-  if (ty1 >= s->th) ty1 = s->th - 1;
-  int tx0 = x < 0 ? (-x) >> 4 : 0, tx1 = (SCREEN_W - 1 - x) >> 4;
-  if (tx1 >= s->tw) tx1 = s->tw - 1;
-  for (int ty = ty0; ty <= ty1; ty++) {
-    int r0 = ty * 16 < y0 ? y0 - ty * 16 : 0, r1 = ty * 16 + 16 > y1 ? y1 - ty * 16 : 16;
-    for (int tx = tx0; tx <= tx1; tx++) {
-      unsigned t = map[ty * s->tw + tx];
-      if (t == T_EMPTY) continue;
-      int sx = x + tx * 16;
-      int c0 = sx < 0 ? -sx : 0, c1 = sx + 16 > SCREEN_W ? SCREEN_W - sx : 16;
-      const uint8_t *d = tile_data(s, t);
-      const uint16_t *pal = (const uint16_t *)(const void *)d;
-      bool clear = t & T_CLEAR;
-      for (int r = r0; r < r1; r++) {
-        uint16_t *row = gfx_band + (y + ty * 16 + r - gfx_y0) * SCREEN_W + sx;
-        const uint8_t *src = d + 32 + r * 8;
-        if (!clear) {
-          int c = c0;
-          if (c & 1) row[c] = pal[src[c >> 1] & 15], c++;
-          for (; c + 1 < c1; c += 2) {
-            uint8_t b = src[c >> 1];
-            row[c] = pal[b >> 4], row[c + 1] = pal[b & 15];
-          }
-          if (c < c1) row[c] = pal[src[c >> 1] >> 4];
-        } else
-          for (int c = c0; c < c1; c++) {
-            unsigned k = c & 1 ? src[c >> 1] & 15 : src[c >> 1] >> 4;
-            if (k != 15) row[c] = pal[k];
-          }
-      }
     }
   }
 }
@@ -269,22 +246,23 @@ void gfx_disc(float cx, float cy, float r, uint16_t c, int alpha) {
   }
 }
 
-/* ---- text ---- */
+/* ---- text: 2-bit coverage (FONT_HUGE: the big font, each pixel 2x2) ---- */
 
-static void glyph(const Font *f, const Glyph *g, int x, int y, uint16_t color) {
+static void glyph(const Font *f, const Glyph *g, int x, int y, uint16_t color, int sh) {
   const uint8_t *bits = font_bits(f) + g->off;
-  int gx = x + g->x, gy = y + g->y;
-  for (int r = 0; r < g->h; r++) {
+  int gx = x + g->x * (1 + sh), gy = y + g->y * (1 + sh);
+  for (int r = 0; r < g->h << sh; r++) {
     int yy = gy + r;
     if (yy < gfx_y0 || yy >= gfx_y0 + BAND) continue;
     uint16_t *row = gfx_band + (yy - gfx_y0) * SCREEN_W;
-    for (int c = 0; c < g->w; c++) {
+    int i0 = (r >> sh) * g->w;
+    for (int c = 0; c < g->w << sh; c++) {
       int xx = gx + c;
       if ((unsigned)xx >= SCREEN_W) continue;
-      int i = r * g->w + c;
-      int v = i & 1 ? bits[i >> 1] & 15 : bits[i >> 1] >> 4;
+      int i = i0 + (c >> sh);
+      int v = bits[i >> 2] >> (6 - 2 * (i & 3)) & 3;
       if (!v) continue;
-      row[xx] = v == 15 ? color : blend(row[xx], color, v * 17 + 1);
+      row[xx] = v == 3 ? color : blend(row[xx], color, v * 85 + 1);
     }
   }
 }
@@ -298,15 +276,16 @@ int gfx_text_width(int fid, const char *s) {
     if (ch < f->first || ch >= f->first + f->count) continue;
     w += gs[ch - f->first].adv;
   }
-  return w;
+  return fid == FONT_HUGE ? 2 * w : w;
 }
 
 int gfx_text(int fid, int x, int y, const char *s, uint16_t color, uint16_t outline, int thick, int align) {
   const Font *f = font(fid);
   const Glyph *gs = font_glyphs(f);
+  int sh = fid == FONT_HUGE;
   int w = gfx_text_width(fid, s);
   x -= align == 1 ? w / 2 : align == 2 ? w : 0;
-  if (y + thick + 8 < gfx_y0 || y - f->ascent - thick > gfx_y0 + BAND) return w;
+  if (y + thick + (8 << sh) < gfx_y0 || y - (f->ascent << sh) - thick > gfx_y0 + BAND) return w;
   for (int pass = thick ? 0 : 1; pass < 2; pass++) {
     int px = x;
     for (const char *p = s; *p && *p != '\n'; p++) {
@@ -317,10 +296,10 @@ int gfx_text(int fid, int x, int y, const char *s, uint16_t color, uint16_t outl
         if (pass == 0) {
           for (int oy = -thick; oy <= thick; oy++)
             for (int ox = -thick; ox <= thick; ox++)
-              if ((ox || oy) && ox * ox + oy * oy <= thick * thick + 1) glyph(f, g, px + ox, y + oy, outline);
-        } else glyph(f, g, px, y, color);
+              if ((ox || oy) && ox * ox + oy * oy <= thick * thick + 1) glyph(f, g, px + ox, y + oy, outline, sh);
+        } else glyph(f, g, px, y, color, sh);
       }
-      px += g->adv;
+      px += g->adv << sh;
     }
   }
   return w;

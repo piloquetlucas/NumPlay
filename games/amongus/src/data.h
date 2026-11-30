@@ -1,47 +1,37 @@
-/* Among Us: what's in data.bin (made by tools/pack.py) */
+/* Among Us: what's in data.bin (made by tools/shrink.py) */
 #ifndef AU_DATA_H
 #define AU_DATA_H
 #include <stdint.h>
-#define N_PICS 280
-#define N_FONTS 4
-#define BLOB_SHIP 284
-#define BLOB_FRONT_MASKS 285
-#define BLOB_CONS_MASKS 286
-#define BLOB_MEETING 287
-#define BLOB_KILLBG 288
-#define BLOB_KMIX 289
-#define BLOB_MG_CARD 290
-#define BLOB_MG_WIRES 291
-#define BLOB_MG_ASTEROIDS 292
-#define BLOB_MG_ALIGN 293
-#define BLOB_MG_SCAN 294
-#define BLOB_MG_SAMPLE 295
-#define BLOB_MG_FUEL1 296
-#define BLOB_MG_FUEL2 297
-#define BLOB_MG_SIMON 298
-#define BLOB_MG_GARBAGE 299
-#define BLOB_MG_UPLOAD 300
-#define BLOB_MG_CALIBRATE 301
-#define BLOB_MG_COURSE 302
-#define BLOB_MG_LEAVES 303
-#define BLOB_MG_MANIFOLDS 304
-#define BLOB_MG_STEERING 305
-#define BLOB_MG_SHIELDS 306
-#define BLOB_MG_DIVERT 307
-#define BLOB_MG_ACCEPT 308
-#define BLOB_MG_HANDS 309
-#define BLOB_MG_LIGHTS 310
-#define BLOB_MG_COMMS 311
-#define BLOB_MG_KEYPAD 312
-#define BLOB_MG_CAMS 313
-#define BLOB_MG_EMERGENCY 314
-#define BLOB_MIX 315
-#define N_MIX 256
+#define N_PICS 308
+#define N_FONTS 3
+#define CORE_BLOB 46
+#define CORE_SIZE 22344   /* the core unpacked */
+#define CORE_FONT 11564, 13240, 15144   /* where each font starts in the core */
+#define BLOB_SHIP 45
+#define CORE_FRONT_MASKS 17716
+#define CORE_CONS_MASKS 21896
+#define BLOB_MIX 47
+#define N_MIX 16
+#define BLOB_KMIX 48
+#define N_KMIX 16
+#define KILL_PIC_MAX 856
+#define BANK_MAX 9644   /* the largest bank unpacked */
+/* the ship's floor: SHIP_S screen pixels a texel, blocks of SHIP_BLOCK texels; SHIP_OX, SHIP_OY: where the ship's (0, 0) is, in ship pixels (40 a unit) */
+#define SHIP_S 4
+#define SHIP_BLOCK 32
+#define SHIP_COLORS 48
+#define SHIP_OX 1117
+#define SHIP_OY 274
+/* where an object in front covers the floor, in texels: a bit a texel, rows of whole bytes, lowest bit first */
+typedef struct { uint32_t off; int16_t x, y; uint16_t w, h; float z; } FrontRec;
+#define N_FRONT 58
+static const FrontRec FRONT[58] = {{0, 376, 200, 25, 37, 4.45048e-07f}, {148, 381, 214, 17, 18, 4.45048e-07f}, {202, 379, 207, 17, 19, 1.01725e-06f}, {259, 312, 128, 6, 4, 1.40841e-06f}, {263, 332, 129, 7, 3, 1.40841e-06f}, {266, 282, 126, 69, 48, -3.88f}, {698, 312, 149, 25, 14, -0.00820028f}, {754, 333, 150, 5, 9, -0.00832028f}, {763, 312, 150, 4, 9, -0.00832028f}, {772, 317, 150, 15, 8, -0.1282f}, {788, 282, 127, 5, 4, -1.6f}, {792, 462, 107, 9, 18, -0.00520021f}, {828, 455, 96, 10, 11, -0.00292054f}, {850, 430, 88, 42, 50, -3.88f}, {1150, 453, 126, 7, 9, -0.0060402f}, {1159, 455, 109, 9, 10, -0.00472013f}, {1179, 451, 100, 9, 9, -0.00352021f}, {1197, 370, 37, 11, 13, 0.00187957f}, {1223, 349, 62, 19, 6, 0.00031986f}, {1241, 380, 50, 16, 14, -0.28f}, {1269, 331, 23, 67, 59, -3.64f}, {1800, 344, 162, 54, 58, -0.52f}, {2206, 349, 195, 19, 12, -0.0136004f}, {2242, 381, 174, 15, 5, -0.0107205f}, {2252, 380, 190, 6, 22, -0.52f}, {2274, 409, 103, 5, 4, -1.6f}, {2278, 176, 152, 26, 21, -0.0100005f}, {2362, 177, 163, 9, 9, -0.0101205f}, {2380, 176, 137, 52, 9, -1.6f}, {2443, 42, 77, 48, 84, -4.0012f}, {2947, 42, 100, 20, 21, -0.4012f}, {3010, 238, 176, 40, 41, -0.0126404f}, {3215, 267, 182, 9, 4, -0.0246404f}, {3223, 268, 174, 7, 10, -0.0366404f}, {3233, 248, 204, 5, 7, -0.0126524f}, {3240, 83, 166, 38, 34, -0.0112006f}, {3410, 93, 189, 6, 9, -0.0113206f}, {3419, 115, 165, 3, 9, -4.012f}, {3428, 115, 189, 3, 10, -4.012f}, {3438, 96, 174, 9, 4, -4.012f}, {3446, 84, 191, 7, 7, -0.0113206f}, {3453, 95, 188, 27, 6, -0.0113206f}, {3477, 114, 171, 8, 19, -0.0110806f}, {3496, 205, 45, 5, 4, -1.48f}, {3500, 99, 110, 5, 4, -1.6f}, {3504, 83, 44, 38, 34, 0.000799815f}, {3674, 93, 67, 6, 9, 0.000679815f}, {3683, 115, 43, 3, 9, -4.0f}, {3692, 115, 67, 3, 10, -4.0f}, {3702, 96, 52, 9, 4, -4.0f}, {3710, 84, 70, 7, 6, 0.000679815f}, {3716, 95, 66, 27, 6, 0.000679815f}, {3740, 114, 49, 8, 19, 0.000919815f}, {3759, 308, 230, 26, 14, -0.0172001f}, {3815, 310, 234, 22, 11, -0.0292001f}, {3848, 293, 202, 53, 43, -4.12f}, {4149, 338, 221, 7, 15, -0.0162406f}, {4164, 294, 221, 7, 15, -0.01624f}};
+/* each console's picture (world.h's order): where its mask starts, its top-left and size in texels */
+typedef struct { uint16_t off; int16_t x, y; uint8_t w, h; } ConsPic;
+static const ConsPic CONS_PIC[49] = {{0, 302, 129, 5, 4}, {4, 342, 131, 4, 4}, {8, 291, 131, 5, 3}, {11, 333, 150, 5, 9}, {20, 312, 150, 4, 9}, {29, 322, 26, 4, 7}, {36, 225, 13, 3, 6}, {42, 312, 16, 4, 7}, {49, 267, 55, 7, 6}, {55, 462, 107, 9, 18}, {91, 455, 96, 10, 11}, {113, 447, 91, 5, 4}, {117, 437, 91, 5, 4}, {121, 365, 45, 10, 11}, {143, 392, 45, 3, 6}, {149, 363, 27, 5, 4}, {153, 326, 97, 5, 8}, {161, 360, 91, 5, 4}, {165, 334, 94, 6, 8}, {173, 344, 95, 4, 4}, {177, 384, 168, 5, 4}, {181, 351, 205, 7, 7}, {188, 422, 104, 5, 4}, {192, 179, 139, 5, 4}, {196, 218, 140, 5, 6}, {202, 200, 143, 4, 4}, {206, 177, 163, 9, 9}, {224, 187, 139, 5, 4}, {228, 52, 91, 4, 5}, {233, 57, 120, 8, 8}, {241, 64, 79, 5, 5}, {246, 64, 158, 5, 2}, {248, 286, 232, 3, 6}, {254, 258, 154, 4, 3}, {257, 248, 204, 5, 7}, {264, 97, 159, 5, 4}, {268, 93, 189, 6, 9}, {277, 84, 191, 7, 7}, {284, 121, 113, 5, 3}, {287, 93, 67, 6, 9}, {296, 84, 70, 7, 6}, {302, 104, 35, 5, 4}, {306, 310, 234, 22, 11}, {339, 338, 207, 5, 4}, {343, 316, 206, 4, 4}, {347, 139, 88, 19, 10}, {377, 157, 96, 3, 6}, {383, 212, 105, 11, 13}, {409, 197, 115, 18, 12}};
 #define MG_X 160
 #define MG_Y 112
 enum { FONT_SMALL, FONT_MID, FONT_BIG, FONT_HUGE };
-#define SHIP_OX 1117
-#define SHIP_OY 274
 #define PIC_IDLE 42
 #define PIC_WALK 43
 #define PIC_GHOST 55
@@ -55,13 +45,6 @@ enum { FONT_SMALL, FONT_MID, FONT_BIG, FONT_HUGE };
 #define DOOR_OPEN_FRAMES 8
 #define PIC_VENT 24
 #define N_VENT_FRAMES 18
-/* where an object in front covers the floor: a bit a pixel, rows of whole bytes, lowest bit first */
-typedef struct { uint32_t off; int16_t x, y; uint16_t w, h; float z; } FrontRec;
-#define N_FRONT 58
-static const FrontRec FRONT[58] = {{0, 1507, 802, 97, 144, 4.45048e-07f}, {1872, 1525, 856, 67, 72, 4.45048e-07f}, {2520, 1517, 830, 67, 72, 1.01725e-06f}, {3168, 1251, 515, 20, 12, 1.40841e-06f}, {3204, 1330, 516, 23, 12, 1.40841e-06f}, {3240, 1130, 504, 271, 189, -3.88f}, {9666, 1250, 597, 96, 52, -0.00820028f}, {10290, 1334, 602, 17, 34, -0.00832028f}, {10392, 1250, 602, 14, 34, -0.00832028f}, {10460, 1271, 603, 56, 29, -0.1282f}, {10663, 1131, 511, 16, 12, -1.6f}, {10687, 1850, 428, 34, 71, -0.00520021f}, {11042, 1820, 387, 38, 39, -0.00292054f}, {11237, 1723, 354, 163, 196, -3.88f}, {15353, 1813, 504, 27, 35, -0.0060402f}, {15493, 1823, 436, 33, 37, -0.00472013f}, {15678, 1806, 401, 32, 32, -0.00352021f}, {15806, 1482, 150, 39, 48, 0.00187957f}, {16046, 1398, 249, 72, 21, 0.00031986f}, {16235, 1523, 202, 59, 52, -0.28f}, {16651, 1325, 93, 264, 235, -3.64f}, {24406, 1379, 649, 210, 229, -0.52f}, {30589, 1396, 782, 74, 45, -0.0136004f}, {31039, 1524, 696, 59, 19, -0.0107205f}, {31191, 1523, 763, 21, 82, -0.52f}, {31437, 1639, 415, 16, 12, -1.6f}, {31461, 706, 610, 102, 79, -0.0100005f}, {32488, 708, 655, 33, 30, -0.0101205f}, {32638, 707, 551, 202, 32, -1.6f}, {33470, 169, 308, 191, 333, -4.0012f}, {41462, 171, 402, 74, 81, -0.4012f}, {42272, 953, 707, 156, 161, -0.0126404f}, {45492, 1069, 728, 34, 16, -0.0246404f}, {45572, 1072, 699, 28, 36, -0.0366404f}, {45716, 995, 818, 17, 23, -0.0126524f}, {45785, 335, 666, 149, 131, -0.0112006f}, {48274, 373, 759, 23, 32, -0.0113206f}, {48370, 462, 660, 10, 36, -4.012f}, {48442, 462, 759, 10, 36, -4.012f}, {48514, 385, 697, 33, 14, -4.012f}, {48584, 339, 767, 24, 22, -0.0113206f}, {48650, 383, 755, 104, 21, -0.0113206f}, {48923, 457, 685, 30, 73, -0.0110806f}, {49215, 823, 181, 16, 12, -1.48f}, {49239, 398, 441, 16, 12, -1.6f}, {49263, 334, 178, 149, 131, 0.000799815f}, {51752, 372, 271, 23, 32, 0.000679815f}, {51848, 461, 172, 10, 36, -4.0f}, {51920, 461, 270, 10, 36, -4.0f}, {51992, 384, 210, 33, 14, -4.0f}, {52062, 338, 280, 24, 21, 0.000679815f}, {52125, 382, 267, 104, 21, 0.000679815f}, {52398, 456, 197, 30, 73, 0.000919815f}, {52690, 1233, 922, 100, 52, -0.0172001f}, {53366, 1241, 939, 87, 38, -0.0292001f}, {53784, 1172, 808, 211, 172, -4.12f}, {58428, 1355, 885, 25, 59, -0.0162406f}, {58664, 1176, 885, 26, 59, -0.01624f}};
-/* each console's picture (world.h's order): where its mask starts, its top-left in ship pixels, its size */
-typedef struct { uint16_t off; int16_t x, y; uint8_t w, h; } ConsPic;
-static const ConsPic CONS_PIC[49] = {{0, 1209, 518, 16, 13}, {26, 1369, 524, 13, 13}, {52, 1165, 525, 16, 11}, {74, 1334, 602, 17, 34}, {176, 1250, 602, 14, 34}, {244, 1288, 104, 15, 25}, {294, 901, 55, 10, 19}, {332, 1251, 67, 11, 22}, {376, 1070, 220, 24, 22}, {442, 1850, 428, 34, 71}, {797, 1820, 387, 38, 39}, {992, 1789, 365, 16, 13}, {1018, 1749, 366, 17, 12}, {1054, 1461, 182, 38, 39}, {1249, 1569, 182, 11, 20}, {1289, 1455, 110, 16, 13}, {1315, 1305, 391, 17, 28}, {1399, 1443, 367, 17, 12}, {1435, 1336, 379, 21, 29}, {1522, 1379, 381, 13, 13}, {1548, 1537, 673, 17, 12}, {1584, 1407, 820, 22, 27}, {1665, 1690, 419, 16, 11}, {1687, 719, 559, 16, 13}, {1713, 873, 561, 19, 23}, {1782, 800, 575, 16, 11}, {1804, 708, 655, 33, 30}, {1954, 748, 559, 17, 12}, {1990, 208, 365, 14, 17}, {2024, 231, 483, 29, 28}, {2136, 259, 318, 14, 18}, {2172, 258, 632, 15, 6}, {2184, 1144, 930, 12, 22}, {2228, 1032, 617, 16, 11}, {2250, 995, 818, 17, 23}, {2319, 388, 638, 17, 12}, {2355, 373, 759, 23, 32}, {2451, 339, 767, 24, 22}, {2517, 487, 452, 16, 11}, {2539, 372, 271, 23, 32}, {2635, 338, 280, 24, 21}, {2698, 419, 142, 17, 11}, {2731, 1241, 939, 87, 38}, {3149, 1355, 831, 17, 12}, {3185, 1264, 826, 16, 13}, {3211, 559, 355, 72, 35}, {3526, 628, 387, 11, 20}, {3566, 850, 420, 42, 49}, {3860, 788, 460, 72, 47}};
 #define PIC_DEADBODY_BIG 90
 #define PIC_PLATE_PLAYER 88
 #define PIC_VOTE_ICON 89
@@ -85,7 +68,6 @@ static const ConsPic CONS_PIC[49] = {{0, 1209, 518, 16, 13}, {26, 1369, 524, 13,
 #define PIC_UI_SABOTAGE_COMMS 108
 #define PIC_UI_SABOTAGE_ELECTRICITY 109
 #define PIC_UI_SABOTAGE_REACTOR 110
-#define PIC_UI_TASK 111
 #define PIC_UI_BANNERLOGO_AMONGUS 112
 #define PIC_UI_MAP 113
 #define PIC_UI_BEFOREVOTING_DEADBODYTEXT 114
@@ -97,8 +79,6 @@ static const ConsPic CONS_PIC[49] = {{0, 1209, 518, 16, 13}, {26, 1369, 524, 13,
 #define N_KILL_VICTIM 24
 #define PIC_KILL_IMP 117
 #define PIC_KILL_VICTIM 141
-#define N_KMIX 256
-#define KILL_PIC_MAX 7944
 #define PIC_MG_CARD_TOP 165
 #define MG_CARD_TOP_X 160
 #define MG_CARD_TOP_Y 46
@@ -122,7 +102,6 @@ static const int16_t MG_WIRES_HEAD_XY[4][2] = {{103, 52}, {103, 94}, {103, 135},
 #define MG_WIRES_RNODE_X 232
 #define MG_WIRES_RNODE_Y 53
 static const int16_t MG_WIRES_RNODE_XY[4][2] = {{232, 53}, {232, 94}, {232, 136}, {232, 177}};
-#define PIC_MG_WIRES_SYM 172
 #define MG_WIRES_SYM_X 67
 #define MG_WIRES_SYM_Y 52
 static const int16_t MG_WIRES_SYM_XY[4][2] = {{67, 52}, {67, 94}, {67, 135}, {67, 177}};
@@ -162,11 +141,9 @@ static const int16_t MG_SAMPLE_BUTTON_XY[5][2] = {{160, 180}, {135, 180}, {110, 
 #define PIC_MG_FUEL1_LIGHT 190
 #define MG_FUEL1_LIGHT_X 261
 #define MG_FUEL1_LIGHT_Y 159
-#define PIC_MG_SIMON_BUTTON 191
 #define MG_SIMON_BUTTON_X 199
 #define MG_SIMON_BUTTON_Y 97
 static const int16_t MG_SIMON_BUTTON_XY[9][2] = {{199, 97}, {227, 97}, {255, 97}, {199, 125}, {227, 125}, {255, 125}, {199, 152}, {227, 152}, {255, 152}};
-#define PIC_MG_SIMON_LIGHT 192
 #define MG_SIMON_LIGHT_X 54
 #define MG_SIMON_LIGHT_Y 63
 #define PIC_X_SSBUTTON1 193
@@ -201,7 +178,6 @@ static const int16_t MG_SIMON_BUTTON_XY[9][2] = {{199, 97}, {227, 97}, {255, 97}
 #define PIC_MG_UPLOAD_BUTTON 216
 #define MG_UPLOAD_BUTTON_X 160
 #define MG_UPLOAD_BUTTON_Y 138
-#define PIC_MG_UPLOAD_BAR 217
 #define MG_UPLOAD_BAR_X 146
 #define MG_UPLOAD_BAR_Y 136
 #define PIC_X_DATATRANSFER_FOLDEROPEN0001 218
@@ -284,7 +260,6 @@ static const int16_t MG_LIGHTS_LIGHT_XY[5][2] = {{83, 193}, {122, 193}, {161, 19
 #define PIC_MG_COMMS_GLASS 260
 #define MG_COMMS_GLASS_X 127
 #define MG_COMMS_GLASS_Y 108
-#define PIC_MG_COMMS_LIGHT 261
 #define MG_COMMS_LIGHT_X 259
 #define MG_COMMS_LIGHT_Y 141
 static const int16_t MG_COMMS_LIGHT_XY[2][2] = {{247, 140}, {259, 141}};
@@ -297,19 +272,8 @@ static const int16_t MG_COMMS_LIGHT_XY[2][2] = {{247, 140}, {259, 141}};
 #define PIC_MG_KEYPAD_CHECK 264
 #define MG_KEYPAD_CHECK_X 196
 #define MG_KEYPAD_CHECK_Y 185
-#define PIC_MG_KEYPAD_K1 265
 #define MG_KEYPAD_K1_X 124
 #define MG_KEYPAD_K1_Y 77
-#define PIC_X_ADMIN_KEYPAD_0 266
-#define PIC_X_ADMIN_KEYPAD_1 267
-#define PIC_X_ADMIN_KEYPAD_2 268
-#define PIC_X_ADMIN_KEYPAD_3 269
-#define PIC_X_ADMIN_KEYPAD_4 270
-#define PIC_X_ADMIN_KEYPAD_5 271
-#define PIC_X_ADMIN_KEYPAD_6 272
-#define PIC_X_ADMIN_KEYPAD_7 273
-#define PIC_X_ADMIN_KEYPAD_8 274
-#define PIC_X_ADMIN_KEYPAD_9 275
 #define PIC_MG_EMERGENCY_CLOSED 276
 #define MG_EMERGENCY_CLOSED_X 160
 #define MG_EMERGENCY_CLOSED_Y 94
@@ -322,5 +286,32 @@ static const int16_t MG_COMMS_LIGHT_XY[2][2] = {{247, 140}, {259, 141}};
 #define PIC_MG_EMERGENCY_BUBBLE 279
 #define MG_EMERGENCY_BUBBLE_X 160
 #define MG_EMERGENCY_BUBBLE_Y 172
-#define BIG_UNPACKED 28972
+#define PIC_KILLBG 280
+#define PIC_UI_REPORTED_FLAMES 281
+#define PIC_MEETING 282
+#define PIC_BG_CARD 283
+#define PIC_BG_WIRES 284
+#define PIC_BG_ASTEROIDS 285
+#define PIC_BG_ALIGN 286
+#define PIC_BG_SCAN 287
+#define PIC_BG_SAMPLE 288
+#define PIC_BG_FUEL1 289
+#define PIC_BG_FUEL2 290
+#define PIC_BG_SIMON 291
+#define PIC_BG_GARBAGE 292
+#define PIC_BG_LEAVES 293
+#define PIC_BG_UPLOAD 294
+#define PIC_BG_CALIBRATE 295
+#define PIC_BG_COURSE 296
+#define PIC_BG_MANIFOLDS 297
+#define PIC_BG_STEERING 298
+#define PIC_BG_SHIELDS 299
+#define PIC_BG_DIVERT 300
+#define PIC_BG_ACCEPT 301
+#define PIC_BG_HANDS 302
+#define PIC_BG_LIGHTS 303
+#define PIC_BG_COMMS 304
+#define PIC_BG_KEYPAD 305
+#define PIC_BG_CAMS 306
+#define PIC_BG_EMERGENCY 307
 #endif

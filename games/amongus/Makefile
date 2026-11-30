@@ -3,8 +3,9 @@
 #   make check      link it like the calculator does (output/amongus.bin): RAM and the app space
 #   make host       build/play: the game on a computer, for tests and screenshots
 #   make test       the game played on a computer (tests/check.py, with the sanitizers)
-#   make data       src/data.bin, src/data.h and src/world.h from the art taken out of the game
-#                   (REF=that folder, Python + Pillow + NumPy)
+#   make data       art/full.bin, art/full.h and src/world.h from the art taken out of the game (REF=that folder),
+#                   then src/data.bin and src/data.h from them (Python + Pillow + NumPy)
+#   make shrink     src/data.bin and src/data.h from art/full.bin and art/full.h: the art at the calculator's size
 Q ?= @
 # the ARM toolchain on the PATH, or in TOOLCHAIN=<its bin folder>
 TOOLCHAIN ?=
@@ -30,7 +31,7 @@ LDFLAGS = -Wl,--relocatable -nostartfiles --specs=nano.specs
 LDFLAGS += -Wl,-e,main -Wl,-u,eadk_app_name -Wl,-u,eadk_app_icon -Wl,-u,eadk_api_level
 LDFLAGS += -Wl,--gc-sections -flinker-output=nolto-rel
 
-.PHONY: build check clean host test data
+.PHONY: build check clean host test data shrink module
 build: $(BUILD_DIR)/amongus.nwa
 
 # apps get 133652 bytes of RAM on custom builds of Epsilon 25.2 (148928 or more on official ones); installed on its
@@ -56,6 +57,14 @@ $(BUILD_DIR)/amongus.nwa: $(HOT) src/plat_eadk.c $(COLD_OBJ) $(HEADERS) $(BUILD_
 	$(Q) $(STRIP) $@
 	$(Q) $(SIZE) $@
 
+# NumPlay's module: the same game without its icon, partially linked with no libraries (the launcher's libc, libm and
+# libgcc stand in for them), its RAM moved into NumPlay's arena by the top Makefile
+module: $(BUILD_DIR)/module.o
+$(BUILD_DIR)/module.o: $(HOT) src/plat_eadk.c $(COLD_OBJ) $(BUILD_DIR)/data.o
+	@echo "MODULE  $@"
+	$(Q) $(CC) $(CFLAGS) -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel $^ -o $@
+	$(Q) $(SIZE) $@
+
 $(BUILD_DIR)/icon.o: src/icon.png | $(BUILD_DIR)
 	@echo "ICON    $<"
 	$(Q) $(NWLINK) png-icon-o $< $@
@@ -68,9 +77,9 @@ HOST_FLAGS = -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Isrc -DHOST 
 HOST_SAN = -fsanitize=address,undefined -fno-sanitize-recover=undefined
 HOST_SRC = $(filter-out src/plat_eadk.c src/main.c,$(wildcard src/*.c))
 host: build/play
-build/play: $(HOST_SRC) tests/play.c tests/rules.c src/data.S src/data.bin $(HEADERS)
+build/play: $(HOST_SRC) tests/play.c tests/rules.c tests/assets.c src/data.S src/data.bin $(HEADERS)
 	$(Q) mkdir -p $(dir $@)
-	$(Q) cc $(HOST_FLAGS) $(HOST_SAN) $(HOST_SRC) tests/play.c tests/rules.c src/data.S -lm -o $@
+	$(Q) cc $(HOST_FLAGS) $(HOST_SAN) $(HOST_SRC) tests/play.c tests/rules.c tests/assets.c src/data.S -lm -o $@
 	@echo "HOST    $@"
 
 test: build/play
@@ -79,6 +88,10 @@ test: build/play
 data:
 	@test -n "$(REF)" || { echo "make data REF=<the art taken out of the game>"; exit 1; }
 	python3 -I tools/pack.py $(REF)
+	python3 -I tools/shrink.py
+
+shrink:
+	python3 -I tools/shrink.py
 
 clean:
 	$(Q) rm -rf $(BUILD_DIR) build
@@ -93,7 +106,7 @@ PORT_ASM = src/data.S
 PORT_DATA = $(if $(filter casio-cg,$(TARGET)),build/casio-cg/data_be.bin,src/data.bin)
 PORT_DEPS = $(filter build/%,$(PORT_DATA))
 PORT_FLAGS = -Isrc -DEPSILON_XL=1 -DDATA_BIN='"$(PORT_DATA)"' -fno-math-errno
-include ../../platform/port.mk
+-include ../../platform/port.mk
 build/casio-cg/data_be.bin: src/data.bin src/data.h tools/bigendian.py
 	@mkdir -p $(@D)
 	$(Q) python3 tools/bigendian.py src/data.bin src/data.h $@

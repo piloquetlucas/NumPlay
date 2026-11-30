@@ -49,6 +49,22 @@ for line in out.splitlines():
     if line.startswith("FAIL"):
         print("     " + line)
 
+# the art (tools/shrink.py's data.bin): every picture, font, mask and block of the ship decoded and checked
+out = play("--assets")
+m = re.search(r"ASSETS (\d+) checks, (\d+) failed", out)
+check(m and m.group(2) == "0", "assets: %s" % (m.group(0) if m else out[-500:]))
+for line in out.splitlines():
+    if line.startswith("FAIL"):
+        print("     " + line)
+
+# every screen drawn from one bank of pictures at most (play prints an ERROR otherwise): the scenes, the cameras
+for name in ["kill", "report", "emergency", "meeting", "eject", "map", "sabmap", "admin", "reactor", "lights", "o2",
+             "comms"]:
+    out = play("--scene", name, "--frames", 150, "--draw", "--seed", 3)
+    check("END screen" in out, "scene %s drawn" % name)
+out = play("--mg", 22, "--frames", 200, "--draw", "--seed", 4, "--keys", "150:back,170-190:right")
+check("END screen" in out, "the cameras drawn, closed, and the ship back")
+
 # every minigame, solved with the keys (24 is the cameras: nothing to solve)
 NAMES = ["swipe card", "wires", "asteroids", "align engine", "scan", "sample", "fuel", "start reactor", "garbage",
          "upload", "calibrate", "chart course", "O2 filter", "manifolds", "steering", "shields", "divert power",

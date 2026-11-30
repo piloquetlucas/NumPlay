@@ -24,7 +24,7 @@ static inline int sy_of(float y) { return (int)floorf(-y * PX_PER_UNIT + SHIP_OY
 /* ---- the floor ---- */
 
 static void draw_tiles(void) {
-  /* space and its stars, then the ship over them */
+  /* space and its stars, then the ship over them (its texels of colour 0 are space) */
   gfx_fill(0, gfx_y0, SCREEN_W, BAND, 0, 256);
   int y0 = gfx_y0 + view.cy;
   for (int ty = y0 >> 4; ty <= (y0 + BAND - 1) >> 4; ty++)
@@ -36,30 +36,61 @@ static void draw_tiles(void) {
       if (x >= 0 && x < SCREEN_W && y >= gfx_y0 && y < gfx_y0 + BAND)
         gfx_band[(y - gfx_y0) * SCREEN_W + x] = (h >> 20 & 1) ? 0xFFFF : 0x8C71;
     }
-  gfx_tiles(tilepic(BLOB_SHIP), -view.cx, -view.cy);
+  const uint16_t *pal = ship_head()->pal;
+  /* the texel column at the screen's left, and how many of its pixels show */
+  int tx0 = fdiv(view.cx, SHIP_S), first = SHIP_S - (view.cx - tx0 * SHIP_S);
+  int bx0 = fdiv(tx0, SHIP_BLOCK) - ship_view.bx0;
+  for (int r = 0; r < BAND; r++) {
+    int ty = fdiv(y0 + r, SHIP_S), by = fdiv(ty, SHIP_BLOCK) - ship_view.by0;
+    if ((unsigned)by >= SHIP_VROWS) continue;
+    uint16_t *row = gfx_band + r * SCREEN_W;
+    int bx = bx0, u = tx0 & (SHIP_BLOCK - 1), x = 0, n = first;
+    while (x < SCREEN_W) {
+      const uint8_t *b = (unsigned)bx < SHIP_VCOLS ? ship_view.blk[by][bx] : 0;
+      int k = SHIP_BLOCK - u;   /* texels of this block on the row */
+      if (!b) {
+        x += n + (k - 1) * SHIP_S;
+      } else {
+        const uint8_t *src = b + (ty & (SHIP_BLOCK - 1)) * SHIP_BLOCK + u;
+        for (; k > 0 && x < SCREEN_W; k--, x += n, n = SHIP_S) {
+          unsigned i = *src++;
+          if (!i) continue;
+          uint16_t c = pal[i];
+          int e = x + n < SCREEN_W ? x + n : SCREEN_W;
+          for (int q = x; q < e; q++) row[q] = c;
+        }
+      }
+      n = SHIP_S, u = 0, bx++;
+    }
+  }
+}
+
+/* the ship's colour at screen pixel (x, y), or -1 for space */
+static inline int ship_px(int x, int y) {
+  unsigned i = ship_texel(fdiv(x + view.cx, SHIP_S), fdiv(y + view.cy, SHIP_S));
+  return i ? ship_head()->pal[i] : -1;
 }
 
 /* an object in front, drawn again inside the rectangle: the floor's own pixels where it covers it */
 static void restamp(const FrontRec *F, int cx0, int cy0, int cx1, int cy1) {
-  const TilePic *S = tilepic(BLOB_SHIP);
-  const uint8_t *m = (const uint8_t *)blob(BLOB_FRONT_MASKS) + F->off;
+  const uint8_t *m = core(CORE_FRONT_MASKS + F->off);
   int stride = (F->w + 7) >> 3;
-  int x0 = F->x - view.cx, y0 = F->y - view.cy;
+  int x0 = F->x * SHIP_S - view.cx, y0 = F->y * SHIP_S - view.cy;
   if (cy0 < gfx_y0) cy0 = gfx_y0;
   if (cy1 > gfx_y0 + BAND) cy1 = gfx_y0 + BAND;
   if (cy0 < y0) cy0 = y0;
-  if (cy1 > y0 + F->h) cy1 = y0 + F->h;
+  if (cy1 > y0 + F->h * SHIP_S) cy1 = y0 + F->h * SHIP_S;
   if (cx0 < x0) cx0 = x0;
-  if (cx1 > x0 + F->w) cx1 = x0 + F->w;
+  if (cx1 > x0 + F->w * SHIP_S) cx1 = x0 + F->w * SHIP_S;
   if (cx0 < 0) cx0 = 0;
   if (cx1 > SCREEN_W) cx1 = SCREEN_W;
   for (int y = cy0; y < cy1; y++) {
-    const uint8_t *mr = m + (y - y0) * stride;
+    const uint8_t *mr = m + (y - y0) / SHIP_S * stride;
     uint16_t *row = gfx_band + (y - gfx_y0) * SCREEN_W;
     for (int x = cx0; x < cx1; x++) {
-      int u = x - x0;
+      int u = (x - x0) / SHIP_S;
       if (!(mr[u >> 3] >> (u & 7) & 1)) continue;
-      int c = tile_px(S, x + view.cx, y + view.cy);
+      int c = ship_px(x, y);
       if (c >= 0) row[x] = (uint16_t)c;
     }
   }
@@ -123,6 +154,9 @@ void view_prepare(void) {
   const Player *M = &g.p[g.me];
   view.cx = (int)floorf(g.cam.x * PX_PER_UNIT + SHIP_OX) - SCREEN_W / 2;
   view.cy = (int)floorf(-g.cam.y * PX_PER_UNIT + SHIP_OY) - SCREEN_H / 2;
+  view.cams = g.screen == S_PLAY && mg_cams_open();
+  /* (the cameras' panel: their views over the ship's cache, nothing behind) */
+  if (!view.cams) ship_prepare(view.cx, view.cy);
   view.radius = vision_radius(g.me);
   view.dark = M->alive;
   if (view.dark) {
@@ -178,8 +212,9 @@ void view_prepare(void) {
   }
   nfronts = 0;
   for (int f = 0; f < N_FRONT; f++) {
-    int x = FRONT[f].x - view.cx, y = FRONT[f].y - view.cy;
-    if (x < SCREEN_W && y < SCREEN_H && x + FRONT[f].w > 0 && y + FRONT[f].h > 0) fronts[nfronts++] = (uint8_t)f;
+    int x = FRONT[f].x * SHIP_S - view.cx, y = FRONT[f].y * SHIP_S - view.cy;
+    if (x < SCREEN_W && y < SCREEN_H && x + FRONT[f].w * SHIP_S > 0 && y + FRONT[f].h * SHIP_S > 0)
+      fronts[nfronts++] = (uint8_t)f;
   }
 }
 
@@ -198,8 +233,8 @@ static void draw_items(void) {
     for (int n = 0; n < nfronts; n++) {
       const FrontRec *F = &FRONT[fronts[n]];
       if (F->z >= it->z) continue;
-      int x = F->x - view.cx, y = F->y - view.cy;
-      if (x >= it->x1 || y >= it->y1 || x + F->w <= it->x0 || y + F->h <= it->y0) continue;
+      int x = F->x * SHIP_S - view.cx, y = F->y * SHIP_S - view.cy;
+      if (x >= it->x1 || y >= it->y1 || x + F->w * SHIP_S <= it->x0 || y + F->h * SHIP_S <= it->y0) continue;
       restamp(F, it->x0, it->y0, it->x1, it->y1);
     }
     /* doors in front of it */
@@ -223,18 +258,22 @@ static void draw_vents(void) {
 
 /* the usable consoles' yellow outline (Console.SetOutline), the one OK would use lit up */
 static void draw_outlines(void) {
-  const uint8_t *masks = (const uint8_t *)blob(BLOB_CONS_MASKS);
+  const uint8_t *masks = core(CORE_CONS_MASKS);
   for (int k = 0; k < nusable; k++) {
     const ConsPic *C = &CONS_PIC[usable[k]];
     const uint8_t *m = masks + C->off;
-    int stride = (C->w + 7) >> 3, x0 = C->x - view.cx, y0 = C->y - view.cy;
+    /* (its mask in texels, the outline in screen pixels) */
+    int stride = (C->w + 7) >> 3, x0 = C->x * SHIP_S - view.cx, y0 = C->y * SHIP_S - view.cy;
+    int w = C->w * SHIP_S, h = C->h * SHIP_S;
     bool lit = usable[k] == main_cons;
-#define IN(u, v) ((unsigned)(u) < C->w && (unsigned)(v) < C->h && (m[(v) * stride + ((u) >> 3)] >> ((u) & 7) & 1))
-    for (int y = y0 - 1; y <= y0 + C->h; y++) {
+#define IN(u, v)                                                                                                       \
+  ((unsigned)(u) < (unsigned)w && (unsigned)(v) < (unsigned)h &&                                                       \
+   (m[(v) / SHIP_S * stride + ((u) / SHIP_S >> 3)] >> ((u) / SHIP_S & 7) & 1))
+    for (int y = y0 - 1; y <= y0 + h; y++) {
       if (y < gfx_y0 || y >= gfx_y0 + BAND) continue;
       uint16_t *row = gfx_band + (y - gfx_y0) * SCREEN_W;
       int v = y - y0;
-      for (int x = x0 - 1; x <= x0 + C->w; x++) {
+      for (int x = x0 - 1; x <= x0 + w; x++) {
         if ((unsigned)x >= SCREEN_W) continue;
         int u = x - x0;
         if (IN(u, v)) {
@@ -298,6 +337,10 @@ static void draw_names(void) {
 }
 
 void view_draw(void) {
+  if (view.cams) {
+    gfx_fill(0, gfx_y0, SCREEN_W, BAND, 0, 256);
+    return;
+  }
   draw_tiles();
   draw_vents();
   draw_outlines();
@@ -306,19 +349,44 @@ void view_draw(void) {
   draw_names();
 }
 
-/* the ship seen through a camera (scale px a unit, centred on c, in the rectangle) */
-void view_camera(V2 c, float scale, int rx, int ry, int rw, int rh) {
-  const TilePic *S = tilepic(BLOB_SHIP);
-  float k = PX_PER_UNIT / scale;
+/* the ship seen through a camera k (scale px a unit, centred on c, in the rectangle): its floor made once when the
+ * cameras open (the ship's blocks it shows unpacked one at a time), the players over it */
+void view_camera(int k, V2 c, float scale, int rx, int ry, int rw, int rh) {
+  bool ready;
+  uint8_t *views = ship_cams(&ready);
+  if (!ready) {
+    for (int v = 0; v < 4; v++) {
+      const CamRec *C = &CAMS[v];
+      float sc = (float)CAMS_H / (2 * C->size), kk = PX_PER_UNIT / sc;
+      float sx0 = C->x * PX_PER_UNIT + SHIP_OX - (CAMS_W / 2) * kk, sy0 = -C->y * PX_PER_UNIT + SHIP_OY - (CAMS_H / 2) * kk;
+      uint8_t *out = views + v * CAMS_SW * CAMS_H;
+      memset(out, 0, CAMS_SW * CAMS_H);
+      int bx0 = fdiv(fdiv((int)sx0, SHIP_S), SHIP_BLOCK), by0 = fdiv(fdiv((int)sy0, SHIP_S), SHIP_BLOCK);
+      int bx1 = fdiv(fdiv((int)(sx0 + CAMS_W * kk), SHIP_S), SHIP_BLOCK);
+      int by1 = fdiv(fdiv((int)(sy0 + CAMS_H * kk), SHIP_S), SHIP_BLOCK);
+      for (int by = by0; by <= by1; by++)
+        for (int bx = bx0; bx <= bx1; bx++) {
+          const uint8_t *b = ship_block_tmp(bx, by);
+          if (!b) continue;
+          for (int y = 0; y < CAMS_H; y++) {
+            int ty = fdiv((int)(sy0 + y * kk), SHIP_S);
+            if (fdiv(ty, SHIP_BLOCK) != by) continue;
+            for (int x = 0; x < CAMS_SW; x++) {
+              int tx = fdiv((int)(sx0 + (2 * x + 0.5f) * kk), SHIP_S);
+              if (fdiv(tx, SHIP_BLOCK) == bx)
+                out[y * CAMS_SW + x] = b[(ty & (SHIP_BLOCK - 1)) * SHIP_BLOCK + (tx & (SHIP_BLOCK - 1))];
+            }
+          }
+        }
+    }
+  }
+  const uint16_t *pal = ship_head()->pal;
+  const uint8_t *view_k = views + k * CAMS_SW * CAMS_H;
   int y0 = ry > gfx_y0 ? ry : gfx_y0, y1 = ry + rh < gfx_y0 + BAND ? ry + rh : gfx_y0 + BAND;
-  float sx0 = c.x * PX_PER_UNIT + SHIP_OX - (rw / 2) * k, sy0 = -c.y * PX_PER_UNIT + SHIP_OY - (rh / 2) * k;
   for (int y = y0; y < y1; y++) {
     uint16_t *row = gfx_band + (y - gfx_y0) * SCREEN_W;
-    int py = (int)(sy0 + (y - ry) * k);
-    for (int x = rx; x < rx + rw; x++) {
-      int v = tile_px(S, (int)(sx0 + (x - rx) * k), py);
-      row[x] = v < 0 ? 0 : (uint16_t)v;
-    }
+    const uint8_t *src = view_k + (y - ry) * CAMS_SW;
+    for (int x = 0; x < rw && x < CAMS_W; x++) row[rx + x] = src[x >> 1] ? pal[src[x >> 1]] : 0;
   }
   /* who is there */
   for (int j = 0; j < g.nplayers; j++) {
@@ -329,8 +397,6 @@ void view_camera(V2 c, float scale, int rx, int ry, int rw, int rh) {
     const Pic *p = player_frame(Q, g.t);
     if (!p) continue;
     float s = scale / PX_PER_UNIT;
-    int x0 = (int)px, yy0 = (int)py;
-    (void)x0, (void)yy0;
     gfx_pic(p, px, py, Q->flip ? -s : s, s, 0, color_pal[Q->color], 256);
   }
   for (int b = 0; b < MAXP; b++) {

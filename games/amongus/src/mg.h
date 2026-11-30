@@ -30,7 +30,7 @@ _Static_assert(sizeof(Mg) <= sizeof(((Game *)0)->mg), "the minigame's state");
 
 void mg_finish(void);                      /* the step done (or the sabotage's part) */
 void mg_status(const char *s, int y, uint16_t c);
-void mg_bg(int blob_id);
+void mg_bg(int id);   /* the panel (PIC_BG_*) */
 void mg_keys(const char *s);
 
 /* each minigame: opened, a tick, drawn (mg2.c holds the second half) */

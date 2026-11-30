@@ -155,7 +155,7 @@ static void draw_names(void) {
   }
 }
 
-static uint16_t white_pal[256];
+static uint16_t white_pal[N_MIX];
 static void white_init(void) {
   if (white_pal[1]) return;
   gfx_mix_palette(white_pal, 0xD6E0F0, 0x8394BF, 0x95CADC);
@@ -254,7 +254,7 @@ static void admin_counts(void) {
 
 void map_draw(int mode) {
   rooms_init();
-  view_draw();
+  /* (over the ship drawn by draw_band) */
   gfx_fill(0, gfx_y0, SCREEN_W, BAND, 0x0000, 170);
   if (mode == O_SABMAP) draw_map_pic(0xC81E1E, 0xF2A3A3);
   else draw_map_pic(0x2A62C9, 0x9CC2F2);

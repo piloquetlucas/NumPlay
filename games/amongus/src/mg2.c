@@ -86,7 +86,7 @@ static void leaves_tick(uint32_t keys, uint32_t pressed) {
 }
 
 static void leaves_draw(void) {
-  mg_bg(BLOB_MG_LEAVES);
+  mg_bg(PIC_BG_LEAVES);
   for (int k = 0; k < 6; k++) {
     const Thing *a = &M->th[k];
     if (a->on) gfx_pic(pic(PIC_X_O2_LEAF1 + a->kind), a->x, a->y, 1, 1, a->a, NULL, 256);
@@ -126,7 +126,7 @@ static void manifolds_tick(uint32_t pressed) {
 }
 
 static void manifolds_draw(void) {
-  mg_bg(BLOB_MG_MANIFOLDS);
+  mg_bg(PIC_BG_MANIFOLDS);
   for (int k = 0; k < 10; k++) {
     int x = MG_X + (int)((-1.70f + 0.85f * (k % 5)) * PX_PER_UNIT), y = MG_Y - (int)((k < 5 ? 0.43f : -0.43f) * PX_PER_UNIT);
     const Pic *p = pic(PIC_X_REACTORBUTTON01 + M->order[k]);
@@ -160,7 +160,7 @@ static void steering_tick(uint32_t keys) {
 }
 
 static void steering_draw(void) {
-  mg_bg(BLOB_MG_STEERING);
+  mg_bg(PIC_BG_STEERING);
   int x = MG_X + (int)M->a, y = MG_Y + (int)M->b;
   uint16_t c = M->done ? rgb565(0x37FF37) : rgb565(0x8DE8FF);
   /* the crosshair's two lines across the round screen */
@@ -207,7 +207,7 @@ static void shields_tick(uint32_t pressed) {
 }
 
 static void shields_draw(void) {
-  mg_bg(BLOB_MG_SHIELDS);
+  mg_bg(PIC_BG_SHIELDS);
   for (int k = 0; k < 7; k++) {
     int x = MG_SHIELDS_HEX_XY[k][0], y = MG_SHIELDS_HEX_XY[k][1];
     gfx_spr(pic(PIC_MG_SHIELDS_HEX), x, y, false, NULL, M->n >> k & 1 ? 120 : 256);
@@ -238,7 +238,7 @@ static void divert_tick(uint32_t keys) {
 }
 
 static void divert_draw(void) {
-  mg_bg(BLOB_MG_DIVERT);
+  mg_bg(PIC_BG_DIVERT);
   int tg = divert_target();
   for (int k = 0; k < 8; k++) {
     int x = MG_X + (int)(DIVERT_X[k] * PX_PER_UNIT);
@@ -263,7 +263,7 @@ static void accept_tick(uint32_t pressed) {
 }
 
 static void accept_draw(void) {
-  mg_bg(BLOB_MG_ACCEPT);
+  mg_bg(PIC_BG_ACCEPT);
   if (M->phase) {
     /* the power through */
     uint16_t c = rgb565(0xFCFF5C);
@@ -290,7 +290,7 @@ static void hands_draw(void) {
     int y = 49 + (int)(fmodf(M->t * 90, 150));
     gfx_fill(91, y, 132, 4, WHITE, 180);
   }
-  mg_bg(BLOB_MG_HANDS);
+  mg_bg(PIC_BG_HANDS);
   const char *s = !held ? "Hold to stop meltdown" : other ? "Reactor stabilized" : "Waiting for second user";
   gfx_text(FONT_MID, MG_X, 37, s, BLACK, 0, 0, 1);
   mg_keys("hold OK on the hand   Back close");
@@ -310,7 +310,7 @@ static void lights_tick(uint32_t pressed) {
 }
 
 static void lights_draw(void) {
-  mg_bg(BLOB_MG_LIGHTS);
+  mg_bg(PIC_BG_LIGHTS);
   for (int k = 0; k < 5; k++) {
     bool on = g.switches >> k & 1;
     int x = MG_LIGHTS_SWITCH_XY[k][0], y = MG_LIGHTS_SWITCH_XY[k][1];
@@ -358,7 +358,7 @@ static void wave(int cx, int cy, float amount, uint16_t c) {
 }
 
 static void comms_draw(void) {
-  mg_bg(BLOB_MG_COMMS);
+  mg_bg(PIC_BG_COMMS);
   float d = fabsf(M->a - M->c);
   wave(127, 108, 0, rgb565(0x1CFF1C));
   wave(222, 108, d > 1 ? 1 : d, rgb565(0x1CFF1C));
@@ -396,7 +396,7 @@ static void keypad_tick(uint32_t pressed) {
 }
 
 static void keypad_draw(void) {
-  mg_bg(BLOB_MG_KEYPAD);
+  mg_bg(PIC_BG_KEYPAD);
   gfx_spr(pic(PIC_MG_KEYPAD_X), MG_KEYPAD_X_X, MG_KEYPAD_X_Y, false, NULL, 256);
   gfx_spr(pic(PIC_MG_KEYPAD_CHECK), MG_KEYPAD_CHECK_X, MG_KEYPAD_CHECK_Y, false, NULL, 256);
   /* the sticky note with today's code */
@@ -416,7 +416,7 @@ static void keypad_draw(void) {
 /* ---- the cameras (SurveillanceMinigame: four views) ---- */
 
 static void cams_draw(void) {
-  mg_bg(BLOB_MG_CAMS);
+  mg_bg(PIC_BG_CAMS);
   /* the four views on the screen (x 71-248, y 42-128) */
   for (int k = 0; k < 4; k++) {
     int x = 71 + (k & 1) * 90, y = 42 + (k >> 1) * 44, w = 88, h = 42;
@@ -432,7 +432,7 @@ static void cams_draw(void) {
       if (fmodf(M->t, 2) < 1) gfx_text(FONT_SMALL, x + w / 2, y + h / 2 + 4, "COMMS SABOTAGED", WHITE, BLACK, 1, 1);
       continue;
     }
-    view_camera((V2){CAMS[k].x, CAMS[k].y}, (float)h / (2 * CAMS[k].size), x, y, w, h);
+    view_camera(k, (V2){CAMS[k].x, CAMS[k].y}, (float)h / (2 * CAMS[k].size), x, y, w, h);
   }
   mg_keys("Back close");
 }
@@ -450,7 +450,7 @@ static void emergency_tick(uint32_t pressed) {
 }
 
 static void emergency_draw(void) {
-  mg_bg(BLOB_MG_EMERGENCY);
+  mg_bg(PIC_BG_EMERGENCY);
   const Player *P = &g.p[g.me];
   gfx_spr(pic(PIC_MG_EMERGENCY_BUTTON), MG_EMERGENCY_BUTTON_X, MG_EMERGENCY_BUTTON_Y, false, NULL, 256);
   /* the lid lifts as the panel opens */

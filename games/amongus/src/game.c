@@ -11,7 +11,8 @@
 Game g;
 bool autopilot;   /* (tests: the bots' brain plays the player too) */
 bool bots_frozen; /* (tests: the bots stand still) */
-uint16_t color_pal[N_COLORS][256];
+uint16_t color_pal[N_COLORS][16];
+_Static_assert(N_MIX == 16, "the players' mixes");
 
 const uint32_t BODY_COLORS[N_COLORS] = {0xC61111, 0x132ED1, 0x117F2D, 0xED54BA, 0xEF7D0D, 0xF5F557,
                                         0x3F474E, 0xD6E0F0, 0x6B2FBB, 0x71491E, 0x38FEDC, 0x50EF39};

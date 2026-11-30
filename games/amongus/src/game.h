@@ -137,7 +137,7 @@ extern const int N_TASK_DEFS;
 #define N_COLORS 12
 extern const uint32_t BODY_COLORS[N_COLORS], SHADOW_COLORS[N_COLORS];
 extern const char *const COLOR_NAMES[N_COLORS];
-extern uint16_t color_pal[N_COLORS][256];
+extern uint16_t color_pal[N_COLORS][16];   /* (N_MIX colours: each player's mixes) */
 
 uint32_t rnd(void);
 static inline int rnd_n(int n) { return n > 0 ? (int)(rnd() % (uint32_t)n) : 0; }
@@ -197,6 +197,7 @@ void mg_open(int cons, int task);
 void mg_tick(uint32_t keys, uint32_t pressed);
 void mg_draw(void);
 bool mg_blocks_move(void);
+bool mg_cams_open(void);   /* the cameras' panel */
 
 /* drawing (view.c, hud.c, screens.c) */
 void view_draw(void);
