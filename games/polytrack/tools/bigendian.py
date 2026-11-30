@@ -15,7 +15,7 @@ def convert(b, header):
     b = bytearray(b)
     done = bytearray(len(b))   # (each table turned around once)
     tables = re.findall(r"#define \w+ \(\(const (\w+) \*\)\(pt_blob \+ (\d+)\)\)\s+/\* (\d+) \*/", header)
-    assert tables, "no tables in data.h"
+    # (tools/shrink.py's data.bin has bit fields read a byte at a time: the same everywhere, nothing to turn round)
     for ctype, off, n in tables:
         s = struct.Struct("<" + FMT[ctype])
         off, n = int(off), int(n)

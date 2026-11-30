@@ -38,7 +38,6 @@ bool rd_half, rd_halfx;
 /* the picture's quality, lowest first: how far it draws, how near the parts keep their whole shape, half the rows,
    triangles at most */
 static const float DRAW[RD_LEVELS] = {60.0f, 70.0f, 100.0f, 100.0f, 140.0f, 180.0f, 230.0f};
-static const float NEAR_DETAIL[RD_LEVELS] = {10.0f, 12.0f, 22.0f, 22.0f, 30.0f, 40.0f, 52.0f};
 static const uint8_t HALF[RD_LEVELS] = {3, 1, 1, 0, 0, 0, 0};   /* 1: half the rows, 2: and of the columns */
 static const uint16_t CAP[RD_LEVELS] = {900, 1100, MAX_TRIS, MAX_TRIS, MAX_TRIS, MAX_TRIS, MAX_TRIS};
 static int cap = MAX_TRIS;
@@ -310,15 +309,14 @@ void rd_begin(const camera_t *cam, int env, int sun_byte, bool sky_only) {
 /* ------------------------------------------------------------------ the track */
 typedef struct {
   uint16_t inst;
-  uint8_t chunk, lod;
+  uint8_t chunk, pad;
   float dist;
 } vis_t;
 static vis_t vis[MAX_VIS];
 static int nvis;
 
-static void collect(int i, void *ctx) {
+static void collect(int i, const pt_inst *in, void *ctx) {
   (void)ctx;
-  const pt_inst *in = world_inst(i);
   const pt_part *p = &pt_parts[in->part];
   const int8_t *o = world_orient(in);
   v3 o0 = world_origin(in);
@@ -345,19 +343,21 @@ static void collect(int i, void *ctx) {
       v = &vis[far];
     }
     v->inst = (uint16_t)i, v->chunk = (uint8_t)k, v->dist = d;
-    v->lod = d < NEAR_DETAIL[qcur] ? 0 : 1;
   }
 }
 
-static v3 cv[256];
-static sv cs[256];                  /* the vertices on the screen (w < 0: before the near plane) */
+/* (the vertices of a piece in the camera's space, and on the screen (w < 0: before the near plane): in pt_scratch,
+   which the physics uses too, never at the same time) */
+#define cv ((v3 *)pt_scratch)
+#define cs ((sv *)(pt_scratch + 768))
+_Static_assert(sizeof(v3) * 256 + sizeof(sv) * 256 <= sizeof pt_scratch, "pt_scratch");
 static void draw_chunk(const vis_t *v) {
-  const pt_inst *in = world_inst(v->inst);
+  pt_inst inst;
+  world_inst(v->inst, &inst);
+  const pt_inst *in = &inst;
   const pt_part *p = &pt_parts[in->part];
   const pt_chunk *ch = &pt_chunks[p->chunk + v->chunk];
-  const pt_lod *lod = &ch->lod[v->lod];
-  if (!lod->ntri) lod = &ch->lod[v->lod ^ 1];
-  if (!lod->ntri) return;
+  if (!ch->ntri) return;
   const int8_t *o = world_orient(in);
   /* part space -> camera space */
   float M[3][3];
@@ -368,9 +368,11 @@ static void draw_chunk(const vis_t *v) {
   }
   v3 t = to_cam(world_origin(in));
   const float s = 1.0f / PT_FIX;
-  const int16_t *pool = &pt_pool[p->vbase * 3];
-  for (int k = 0; k < lod->nv; k++) {
-    const int16_t *q = &pool[pt_cvidx[lod->vfirst + k] * 3];
+  const uint8_t *cb = pt_blob + ch->off;
+  const int ib = p->ib;
+  for (int k = 0; k < ch->nv; k++) {
+    int32_t q[3];
+    pt_vertex(p, pt_bits(cb, (uint32_t)(k * ib), ib), q);
     float x = (float)q[0] * s, y = (float)q[1] * s, z = (float)q[2] * s;
     cv[k] = V3(M[0][0] * x + M[0][1] * y + M[0][2] * z + t.x, M[1][0] * x + M[1][1] * y + M[1][2] * z + t.y,
                M[2][0] * x + M[2][1] * y + M[2][2] * z + t.z);
@@ -394,16 +396,18 @@ static void draw_chunk(const vis_t *v) {
   uint32_t lkey[8];
   uint16_t lcol[8];
   for (int i = 0; i < 8; i++) lkey[i] = 0xFFFFFFFFu;   /* (no material is 255) */
-  const uint8_t *tr = &pt_rtri[lod->tfirst * 7];
-  for (int k = 0; k < lod->ntri; k++, tr += 7) {
+  pt_reader rd = {cb, (uint32_t)(ch->nv * ib)};
+  int next = 0, m = 0;
+  for (int k = 0; k < ch->ntri; k++) {
+    int i0 = pt_vnum(&rd, &next, PT_KREN), i1 = pt_vnum(&rd, &next, PT_KREN), i2 = pt_vnum(&rd, &next, PT_KREN);
+    if (!pt_get(&rd, 1)) m = (int)pt_get(&rd, 5);
     if (k < 32 && !(mask & (1u << k))) continue;
-    v3 a = cv[tr[0]], b = cv[tr[1]], c = cv[tr[2]];
-    float nx = (float)(int8_t)tr[4], ny = (float)(int8_t)tr[5], nz = (float)(int8_t)tr[6];
-    /* back faces */
-    float cnx = M[0][0] * nx + M[0][1] * ny + M[0][2] * nz, cny = M[1][0] * nx + M[1][1] * ny + M[1][2] * nz,
-          cnz = M[2][0] * nx + M[2][1] * ny + M[2][2] * nz;
-    if (cnx * a.x + cny * a.y + cnz * a.z >= 0.0f) continue;
-    const sv *sa = &cs[tr[0]], *sb = &cs[tr[1]], *sc = &cs[tr[2]];
+    v3 a = cv[i0], b = cv[i1], c = cv[i2];
+    /* back faces: the normal from the corners (front faces counter-clockwise in the world; the camera's axes are
+       left-handed, so the cross product in its space turns round) */
+    v3 n = vcross(vsub(c, a), vsub(b, a));
+    if (vdot(n, a) >= 0.0f) continue;
+    const sv *sa = &cs[i0], *sb = &cs[i1], *sc = &cs[i2];
     bool past = sa->w > 0.0f && sb->w > 0.0f && sc->w > 0.0f;
     float x0 = 0, x1 = 0, y0 = 0, y1 = 0;
     if (past) {
@@ -412,21 +416,24 @@ static void draw_chunk(const vis_t *v) {
       y0 = pt_minf(sa->y, pt_minf(sb->y, sc->y)), y1 = pt_maxf(sa->y, pt_maxf(sb->y, sc->y));
       if (x1 < 0.0f || x0 > 320.0f || y1 < 0.0f || y0 > 240.0f) continue;
     }
-    uint32_t key = (uint32_t)tr[3] | (uint32_t)tr[4] << 8 | (uint32_t)tr[5] << 16 | (uint32_t)tr[6] << 24;
+    /* the normal in the world, to 1/127 (as the light's key) */
+    float l2 = vlen2(n);
+    if (!(l2 > 0.0f)) continue;
+    v3 wn = vmul(V3(n.x * C.right.x + n.y * C.up.x + n.z * C.fwd.x, n.x * C.right.y + n.y * C.up.y + n.z * C.fwd.y,
+                    n.x * C.right.z + n.y * C.up.z + n.z * C.fwd.z), 127.0f / pt_sqrtf(l2));
+    int qx = (int)__builtin_roundf(wn.x), qy = (int)__builtin_roundf(wn.y), qz = (int)__builtin_roundf(wn.z);
+    uint32_t key = (uint32_t)m | (uint32_t)(qx & 255) << 8 | (uint32_t)(qy & 255) << 16 | (uint32_t)(qz & 255) << 24;
     int h = (int)((key * 2654435761u) >> 29);
     if (lkey[h] != key) {
-      v3 wn = vmul(V3((float)o[0] * nx + (float)o[1] * ny + (float)o[2] * nz, (float)o[3] * nx + (float)o[4] * ny + (float)o[5] * nz,
-                      (float)o[6] * nx + (float)o[7] * ny + (float)o[8] * nz), 1.0f / 127.0f);
-      int m = tr[3];
       const float *base = (custom && m == PT_M_BLOCK_SURFACE) ? custom : matlin[env][m];
-      lkey[h] = key, lcol[h] = lit(base, wn, fade, 1.0f);
+      lkey[h] = key, lcol[h] = lit(base, vmul(V3((float)qx, (float)qy, (float)qz), 1.0f / 127.0f), fade, 1.0f);
     }
-    uint16_t col = lcol[h];
-    if (!past) cam_tri(a, b, c, col, RK_SOLID);
-    else if (x0 >= -GUARD && x1 <= 320.0f + GUARD && y0 >= -GUARD && y1 <= 240.0f + GUARD) store(sa, sb, sc, col, RK_SOLID);
+    uint16_t colr = lcol[h];
+    if (!past) cam_tri(a, b, c, colr, RK_SOLID);
+    else if (x0 >= -GUARD && x1 <= 320.0f + GUARD && y0 >= -GUARD && y1 <= 240.0f + GUARD) store(sa, sb, sc, colr, RK_SOLID);
     else {
       sv q[3] = {*sa, *sb, *sc};
-      screen_poly(q, 3, col, RK_SOLID);
+      screen_poly(q, 3, colr, RK_SOLID);
     }
   }
 }
@@ -472,11 +479,7 @@ void rd_track(void) {
     while (j >= 0 && vis[j].dist > t.dist) vis[j + 1] = vis[j], j--;
     vis[j + 1] = t;
   }
-  /* (when the room runs short, the further ones simplified) */
-  for (int i = 0; i < nvis; i++) {
-    if (ntris > cap * 3 / 5) vis[i].lod = 1;
-    draw_chunk(&vis[i]);
-  }
+  for (int i = 0; i < nvis; i++) draw_chunk(&vis[i]);
   rd_chunks = nvis;
 }
 

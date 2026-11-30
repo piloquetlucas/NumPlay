@@ -134,15 +134,18 @@ static void not_saved(int y) {
 
 /* PolyTrack's logo (logo.h): lavender letters edged in dark blue, blended over the picture */
 static void logo(int x0, int y0) {
+  const uint8_t *q = pt_logo;
   for (int y = 0; y < PT_LOGO_H; y++) {
     int yy = y0 + y;
-    if (yy < gfx_y0 || yy >= gfx_y1) continue;
-    for (int x = 0; x < PT_LOGO_W; x++) {
-      int k = y * PT_LOGO_W + x, v = (pt_logo[k >> 1] >> ((k & 1) * 4)) & 15;
-      if (!(v & 7)) continue;
-      color_t c = v & 8 ? BUTTON : LAVENDER;
-      if ((v & 7) == 7) gfx_fill(x0 + x, yy, 1, 1, c);
-      else gfx_fill_alpha(x0 + x, yy, 1, 1, c, (v & 7) * 256 / 7);
+    if (yy >= gfx_y1) break;
+    for (int x = 0; x < PT_LOGO_W; q++) {
+      int v = *q & 15, n = (*q >> 4) + 1;
+      if ((v & 7) && yy >= gfx_y0) {
+        color_t c = v & 8 ? BUTTON : LAVENDER;
+        if ((v & 7) == 7) gfx_fill(x0 + x, yy, n, 1, c);
+        else gfx_fill_alpha(x0 + x, yy, n, 1, c, (v & 7) * 256 / 7);
+      }
+      x += n;
     }
   }
 }
@@ -163,7 +166,7 @@ static void track_map(int track, int cx, int cy, int maxw, int maxh) {
     if (yy + s <= gfx_y0 || yy >= gfx_y1) continue;
     for (int i = 0; i < t->tw; i++) {
       int k = j * t->tw + i;
-      int v = (pt_thumbs[t->thumb + k / 2] >> ((k & 1) * 4)) & 15;
+      int v = (pt_blob[t->thumb + k / 2] >> ((k & 1) * 4)) & 15;
       if (v) gfx_fill(x0 + i * s, yy, s, s, pal[v < 5 ? v : 1]);
     }
   }
@@ -281,17 +284,18 @@ static void tracks(void) {
     if (on) slant(6, y - 2, 172, 25, 6, LAVENDER, 256);
     slant(8, y, 168, 21, 5, on ? HOVER : SURFACE2, 256);
     text(&np_font_small, 18, y + 15, pt_tracks[t].name, WHITE);
-    if (F->p.best[t]) clock_of(s, F->p.best[t]);
+    uint32_t best = F->p.best[pt_tracks[t].id];
+    if (best) clock_of(s, best);
     else cat(s, "- - -");
-    right(&np_font_small, 168, y + 15, s, F->p.best[t] ? LAVENDER : DIM);
+    right(&np_font_small, 168, y + 15, s, best ? LAVENDER : DIM);
   }
   /* the chosen track: its map and record */
   int t = track_of_tab(U->tab, U->sel);
   slant(184, 46, 132, 172, 0, SURFACE3, 230);
   center(&np_font_body, 250, 64, pt_tracks[t].name, WHITE);
   track_map(t, 250, 128, 116, 96);
-  if (F->p.best[t]) {
-    clock_of(s, F->p.best[t]);
+  if (F->p.best[pt_tracks[t].id]) {
+    clock_of(s, F->p.best[pt_tracks[t].id]);
     center(&np_font_small, 250, 196, "Record", MUTED);
     center(&np_font_body, 250, 211, s, WHITE);
   } else {
@@ -356,7 +360,7 @@ static void result(void) {
   char s[40];
   int track = F->p.track;
   slant(30, 22, 260, 196, 8, SURFACE, 250);
-  center(&np_font_small, 162, 42, pt_tracks[track].name, MUTED);
+  center(&np_font_small, 162, 42, pt_tracks[world_track_of(track)].name, MUTED);
   center(&np_font_title, 162, 70, U->new_record ? "New record!" : "Finished", U->new_record ? GREEN : WHITE);
   clock_of(s, c->finish);
   center(&np_font_title, 162, 96, s, WHITE);

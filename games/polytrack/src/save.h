@@ -22,10 +22,10 @@
 #define PT_GHOST_MAX 8192           /* one ghost */
 
 typedef struct {
-  uint32_t best[PT_NTRACKS];        /* ms, 0: not finished yet */
-  uint32_t split[PT_NTRACKS][PT_SPLITS];   /* the best run's checkpoint times */
+  uint32_t best[PT_NOFFICIAL];              /* ms, 0: not finished yet */
+  uint32_t split[PT_NOFFICIAL][PT_SPLITS];   /* the best run's checkpoint times */
   uint32_t finishes;                /* runs to the line */
-  uint8_t track, paint, view, guide;
+  uint8_t track, paint, view, guide;   /* track: its number among the official ones (pt_track.id) */
 } pt_profile;
 
 typedef struct {
@@ -34,7 +34,7 @@ typedef struct {
   pt_profile p;
   uint32_t sum;                     /* FNV-1a of everything before it */
 } pt_file;
-_Static_assert(sizeof(pt_file) == 4 + 4 + PT_NTRACKS * 4 * (1 + PT_SPLITS) + 8 + 4, "polytrack.sav's size");
+_Static_assert(sizeof(pt_file) == 4 + 4 + PT_NOFFICIAL * 4 * (1 + PT_SPLITS) + 8 + 4, "polytrack.sav's size");
 
 void pt_fresh(pt_profile *p);
 bool pt_file_ok(const pt_file *f);

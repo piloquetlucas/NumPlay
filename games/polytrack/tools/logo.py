@@ -201,10 +201,23 @@ def write_logo(path, img):
             level = int(a * 7 + 0.5)
             is_dark = np.sum((c - dark) ** 2) < np.sum((c - lav) ** 2)
             px.append(0 if level == 0 else (level | (8 if is_dark else 0)))
-    data = bytes(px[i] | (px[i + 1] << 4 if i + 1 < len(px) else 0) for i in range(0, len(px), 2))
-    lines = ["/* PolyTrack's logo, from images/logo.svg of Kodub's web build (tools/logo.py). 4 bits a pixel, two to a",
-             " * byte (the first in the low half): bit 3 the dark blue outline (else the lavender), bits 0-2 how much it",
-             " * covers (0 none, 7 all). Do not edit. */",
+    write_pixels(path, w, h, px)
+
+
+def write_pixels(path, w, h, px):
+    """row by row, runs of a pixel: a byte each, the pixel (low half) and the run's length - 1 (up to 16)"""
+    data = []
+    for y in range(h):
+        row, x = px[y * w:(y + 1) * w], 0
+        while x < w:
+            n = 1
+            while x + n < w and n < 16 and row[x + n] == row[x]:
+                n += 1
+            data.append(row[x] | (n - 1) << 4)
+            x += n
+    lines = ["/* PolyTrack's logo, from images/logo.svg of Kodub's web build (tools/logo.py). Row by row, runs of a",
+             " * pixel: a byte each, the run's length - 1 in the high half, the pixel in the low half: bit 3 the dark",
+             " * blue outline (else the lavender), bits 0-2 how much it covers (0 none, 7 all). Do not edit. */",
              "#ifndef PT_LOGO_HEADER", "#define PT_LOGO_HEADER", "#include <stdint.h>",
              f"#define PT_LOGO_W {w}", f"#define PT_LOGO_H {h}",
              "static const uint8_t pt_logo[] = {"]
@@ -214,7 +227,22 @@ def write_logo(path, img):
     open(path, "w").write("\n".join(lines))
 
 
+def recode(path):
+    """logo.h as this script wrote it before (4 bits a pixel, two to a byte), into runs"""
+    src = open(path).read()
+    if "two to a" not in src:
+        return
+    w = int(re.search(r"PT_LOGO_W (\d+)", src).group(1))
+    h = int(re.search(r"PT_LOGO_H (\d+)", src).group(1))
+    data = [int(x) for x in re.findall(r"\d+", src[src.index("pt_logo[] = {"):])]
+    px = [v for b in data for v in (b & 15, b >> 4)][:w * h]
+    write_pixels(path, w, h, px)
+
+
 def main():
+    if sys.argv[1:2] == ["--recode"]:   # (logo.h of an earlier version of this script)
+        recode(os.path.join(HERE, "..", "src", "logo.h"))
+        return
     web = sys.argv[1]
     logo = render(os.path.join(web, "images", "logo.svg"), 232)
     write_logo(os.path.join(HERE, "..", "src", "logo.h"), logo)

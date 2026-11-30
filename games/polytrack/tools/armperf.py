@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The frame rate of each official track at an N0110's speed (tools/emu.py): armperf.py build/armperf.nwa
-[TRACK...] (1 to 17; all by default, several at a time). Each track's recorded run is driven and drawn as in a
+[TRACK...] (1 to the number of tracks; all by default, several at a time). Each track's recorded run is driven and drawn as in a
 race; the work of each frame is timed. Steady 30 fps: no frame over 33 ms."""
 import os
+import re
 import struct
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -11,8 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "tools"))
 import emu  # noqa: E402
 
-NAMES = ["Summer 1", "Summer 2", "Summer 3", "Summer 4", "Summer 5", "Summer 6", "Summer 7", "Winter 1", "Winter 2",
-         "Winter 3", "Winter 4", "Winter 5", "Desert 1", "Desert 2", "Desert 3", "Desert 4", "Desert 5"]
+NAMES = re.findall(r'\{"([^"]+)"', open(os.path.join(HERE, "..", "src", "data.c")).read().split("pt_tracks[PT_NTRACKS]")[1])
 
 
 def one(args):
@@ -30,7 +30,7 @@ def one(args):
 
 def main():
     nwa = sys.argv[1]
-    tracks = [int(a) - 1 for a in sys.argv[2:]] or list(range(17))
+    tracks = [int(a) - 1 for a in sys.argv[2:]] or list(range(len(NAMES)))
     bad = 0
     with ProcessPoolExecutor(max_workers=min(8, len(tracks))) as ex:
         for t, o, done in ex.map(one, [(nwa, t) for t in tracks]):

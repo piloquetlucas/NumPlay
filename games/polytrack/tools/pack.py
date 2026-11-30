@@ -21,7 +21,7 @@ import numpy as np
 import DracoPy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, '..', 'src')
+SRC = os.environ.get('PT_FULL') or os.path.join(HERE, '..', 'src')   # (make data: build/full, for shrink.py)
 FIX = 256.0                      # vertex units a metre
 TRACKS = ['summer%d' % i for i in range(1, 8)] + ['winter%d' % i for i in range(1, 6)] + \
          ['desert%d' % i for i in range(1, 6)]

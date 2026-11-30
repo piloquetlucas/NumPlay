@@ -2,13 +2,17 @@
 #   make            output/polytrack.nwa
 #   make check      link it like the calculator does (output/polytrack.bin), within the RAM and the app space
 #   make host       build/play: the game on a computer, for tests and pictures
-#   make test       every official track driven to the finish, the checkpoints, respawns and restarts, the physics,
+#   make test       every track driven to the finish, the checkpoints, respawns and restarts, the physics,
 #                   saves (kept, damaged, storage full), random keys and the same runs to the same hashes on every
 #                   computer (with the sanitizers)
 #   make armcheck   the same runs on the calculator's processor (in tools/emu.py), to the same hashes
 #   make armperf    each track's run drawn at an N0110's speed (in tools/emu.py): the frame rate
 #   make data       src/data.bin, src/data.c, src/data.h, src/logo.h and src/icon.png from PolyTrack's web build
-#                   (POLYTRACK_WEB=its folder; Python with numpy, DracoPy and Pillow)
+#                   (POLYTRACK_WEB=its folder; Python with numpy, DracoPy and Pillow): every official track in
+#                   build/full (tools/pack.py), then the tracks kept made small (tools/shrink.py; TRACKS="Summer 1"
+#                   "Winter 1" "Desert 3" by default) and tests/routes.h with their runs
+#   make module     the game as a NumPlay module (output/module.o): NumPlay brings the C library, maths, drawing
+#                   and fonts
 Q ?= @
 # the ARM toolchain on the PATH, or in TOOLCHAIN=<its bin folder>
 TOOLCHAIN ?=
@@ -40,8 +44,17 @@ LDFLAGS += -Wl,--gc-sections -flinker-output=nolto-rel
 RAM = 133652
 APP_SPACE = 2031616
 
-.PHONY: build check clean host test data armcheck armperf
+.PHONY: build check clean host test data armcheck armperf module
 build: $(BUILD_DIR)/polytrack.nwa
+
+# NumPlay: the game as a module (../../tools/npmodule.py). The C library, maths, the launcher's drawing (gfx.c,
+# xfont.c) and fonts (font_data.c) are NumPlay's own, shared: left undefined here.
+MODULE_OBJ = $(filter-out %/gfx.o %/font_data.o %/xfont.o,$(COLD_OBJ))
+module: $(BUILD_DIR)/module.o
+$(BUILD_DIR)/module.o: $(HOT) src/plat_eadk.c $(MODULE_OBJ) $(HEADERS) $(BUILD_DIR)/data.o
+	@echo "LD      $@"
+	$(Q) $(CC) $(CFLAGS) -O2 -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel \
+	  $(HOT) src/plat_eadk.c $(MODULE_OBJ) $(BUILD_DIR)/data.o -o $@
 
 check: $(BUILD_DIR)/polytrack.nwa
 	$(Q) $(NWLINK) nwa-bin --ram-length $(RAM) $< $(BUILD_DIR)/polytrack.bin
@@ -86,7 +99,9 @@ $(BUILD_DIR):
 	$(Q) mkdir -p $@
 
 data:
-	$(PYTHON) tools/pack.py $(POLYTRACK_WEB)
+	mkdir -p build/full
+	PT_FULL=build/full $(PYTHON) tools/pack.py $(POLYTRACK_WEB)
+	$(PYTHON) tools/shrink.py build/full $(TRACKS)
 	$(PYTHON) tools/logo.py $(POLYTRACK_WEB)
 
 # on a computer: tests/play.c drives the tracks and the whole app, and saves pictures
@@ -119,7 +134,7 @@ PORT_ASM = src/data.S
 PORT_DATA = $(if $(filter casio-cg,$(TARGET)),build/casio-cg/data_be.bin,src/data.bin)
 PORT_DEPS = $(filter build/%,$(PORT_DATA))
 PORT_FLAGS = -DEPSILON_XL=1 -I../../launcher/src -Isrc -DDATA_BIN='"$(PORT_DATA)"' -ffp-contract=off
-include ../../platform/port.mk
+-include ../../platform/port.mk
 build/casio-cg/data_be.bin: src/data.bin src/data.h tools/bigendian.py
 	@mkdir -p $(@D)
 	$(Q) python3 tools/bigendian.py src/data.bin src/data.h $@

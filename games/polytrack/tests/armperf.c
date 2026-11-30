@@ -54,7 +54,7 @@ int main(void) {
   int t = (int)perf_track;
   rs = pt_routes[t];
   memset(&sv, 0, sizeof sv);
-  sv.p.track = (uint8_t)t;
+  sv.p.track = pt_tracks[t].id;
   world_load(t);
   car_reset(&car);
   chase_reset(&chase, car.pos, car.rot);

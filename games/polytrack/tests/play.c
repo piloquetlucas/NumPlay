@@ -1,8 +1,9 @@
 /* PolyTrack on a computer, for tests and pictures (make host, make test).
  *
- *   play test DIR            every official track driven to the finish by its recorded run, to the same frame and
+ *   play test DIR            the data read back (tools/shrink.py) and the physics gathered as the game did; every
+ *                            track driven to the finish by its recorded run, to the same frame and
  *                            hash on every computer; the checkpoints in order, respawns, restarts; the whole app
- *                            through its keys, all 17 tracks one after the other; saves written and read back,
+ *                            through its keys, every track one after the other; saves written and read back,
  *                            damaged saves, a full storage, the ghosts; 300 sessions of random keys
  *   play shots DIR [MS]      pictures of the screens, the race MS ms into Summer 1's run (DIR/<name>.ppm)
  *   play view DIR T MS [Q]   a picture of track T after MS ms of its recorded run, at quality Q (DIR/view.ppm)
@@ -16,6 +17,7 @@
 #undef main
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include "routes.h"
 #include "../../../launcher/src/gfx.h"
 
@@ -138,6 +140,175 @@ static void render_race(const car_t *c, chase_t *ch, float dt) {
   chase_update(ch, &cam, dt, look.pos, look.rot, c->speed);
   ui.screen = V_RACE, ui.started = 1;
   pt_render(&sv, c, &cam, &look, NULL, &ui);
+}
+
+/* ---------------------------------------------------------------- the data (tools/shrink.py) */
+static pt_inst data_in[4096];
+static int data_i[4096], data_n;
+static void data_inst(int i, const pt_inst *in, void *ctx) {
+  (void)ctx;
+  if (data_n < 4096) data_in[data_n] = *in, data_i[data_n++] = i;
+}
+/* every bit field read back: each part's vertices, physics triangles and pieces, each track's parts placed */
+static void test_data(void) {
+  int bad = 0;
+  uint32_t end = 0;                 /* (the furthest bit read, in bytes) */
+  for (int i = 0; i < PT_NPARTS; i++) {
+    const pt_part *p = &pt_parts[i];
+    bool ok = p->ncol <= PT_MAX_NCOL && p->gx * p->gz < 255 && p->chunk + p->nchunk <= (int)(sizeof pt_chunks / sizeof pt_chunks[0]);
+    for (uint32_t k = 0; k < p->nv; k++) {
+      int32_t v[3];
+      pt_vertex(p, k, v);
+      for (int a = 0; a < 3; a++) ok &= v[a] >= -32768 && v[a] < 32768;
+    }
+    pt_reader r = pt_col_reader(p);
+    int next = 0;
+    for (int t = 0; t < p->ncol; t++) {
+      /* (each block's head: where it starts, and the cells of its triangles) */
+      uint32_t hb = (uint32_t)(t / PT_BLK) * 48u;
+      if (t % PT_BLK == 0) ok &= pt_bits(pt_blob + p->col, hb, 16) == r.bit && (int)pt_bits(pt_blob + p->col, hb + 16, 12) == next;
+      for (int j = 0; j < 3; j++) {
+        int k = pt_vnum(&r, &next, PT_KCOL);
+        ok &= k >= 0 && k < p->nv;
+        int32_t q[3];
+        pt_vertex(p, (uint32_t)k, q);
+        int cx = (int)floor((q[0] - p->lo[0]) / 1280.0), cz = (int)floor((q[2] - p->lo[2]) / 1280.0);
+        cx = cx < 0 ? 0 : cx >= p->gx ? p->gx - 1 : cx, cz = cz < 0 ? 0 : cz >= p->gz ? p->gz - 1 : cz;
+        ok &= cx >= (int)pt_bits(pt_blob + p->col, hb + 28, 5) && cx <= (int)pt_bits(pt_blob + p->col, hb + 33, 5);
+        ok &= cz >= (int)pt_bits(pt_blob + p->col, hb + 38, 5) && cz <= (int)pt_bits(pt_blob + p->col, hb + 43, 5);
+      }
+    }
+    if ((uint32_t)(r.p - pt_blob) + (r.bit + 7) / 8 > end) end = (uint32_t)(r.p - pt_blob) + (r.bit + 7) / 8;
+    for (int c = 0; c < p->nchunk; c++) {
+      const pt_chunk *ch = &pt_chunks[p->chunk + c];
+      pt_reader q = {pt_blob + ch->off, 0};
+      for (int k = 0; k < ch->nv; k++) ok &= (int)pt_get(&q, p->ib) < p->nv;
+      int nx = 0;
+      for (int t = 0; t < ch->ntri; t++) {
+        for (int k = 0; k < 3; k++) {
+          int v = pt_vnum(&q, &nx, PT_KREN);
+          ok &= v >= 0 && v < ch->nv;
+        }
+        if (!pt_get(&q, 1)) ok &= pt_get(&q, 5) < PT_NMAT;
+      }
+      ok &= nx == ch->nv;           /* (each vertex of a piece used) */
+      if (ch->off + (q.bit + 7) / 8 > end) end = ch->off + (q.bit + 7) / 8;
+    }
+    if (!ok) bad++, printf("part %d's data is wrong\n", i);
+  }
+  for (int t = 0; t < PT_NTRACKS; t++) {
+    world_load(t);
+    const pt_track *tr = W.t;
+    bool ok = tr->id < PT_NOFFICIAL && world_track_of(tr->id) == t;
+    /* (each one alone, and as the whole track's are gone through) */
+    data_n = 0;
+    world_query(V3(-1e5f, -1e5f, -1e5f), V3(1e5f, 1e5f, 1e5f), data_inst, NULL);
+    ok &= data_n == tr->ninst;
+    for (int i = 0; i < data_n; i++) {
+      pt_inst in;
+      world_inst(data_i[i], &in);
+      ok &= !memcmp(&in, &data_in[i], sizeof in) && in.part < PT_NPARTS && in.orient < 24;
+      ok &= !pt_parts[in.part].simple || pt_masks[tr->mask + in.mask] != 0;
+      ok &= data_i[i] == i;         /* (by cell, then by number) */
+    }
+    ok &= pt_tcells[tr->cell + tr->gw * tr->gh] == tr->ninst;
+    if (!ok) bad++, printf("%s's parts placed are wrong\n", tr->name);
+  }
+  CHECK(!bad, "%d parts or tracks with wrong data", bad);
+  CHECK(end + 4 <= PT_BLOB_SIZE, "data.bin is read past its end (%u bytes)", end);
+}
+
+/* the physics' triangles near a point, gathered as the game did with its 5 m grids (each cell's triangles by
+   number, each triangle once, at the first cell it's in): the same triangles in the same order as world_gather */
+typedef struct { v3 lo, hi; wtri *out; int n; } ref_t;
+static void ref_inst(int i, const pt_inst *in, void *ctx) {
+  ref_t *g = ctx;
+  const pt_part *p = &pt_parts[in->part];
+  const int8_t *o = world_orient(in);
+  v3 o0 = world_origin(in);
+  uint32_t mask = p->simple ? pt_masks[W.t->mask + in->mask] : 0xFFFFFFFFu;
+  /* every triangle of the part with its cells, then cell by cell */
+  static int32_t v[PT_MAX_NCOL][3][3];
+  pt_reader r = pt_col_reader(p);
+  int next = 0;
+  for (int t = 0; t < p->ncol; t++)
+    for (int k = 0; k < 3; k++) pt_vertex(p, (uint32_t)pt_vnum(&r, &next, PT_KCOL), v[t][k]);
+  static uint8_t seen[PT_MAX_NCOL];
+  memset(seen, 0, sizeof seen);
+  for (int cz = 0; cz < p->gz; cz++)
+    for (int cx = 0; cx < p->gx; cx++) {
+      /* (the cell must meet the query box, in the part's space) */
+      v3 a = V3((float)p->lo[0] / PT_FIX + 5.0f * (float)cx, -1000.0f, (float)p->lo[2] / PT_FIX + 5.0f * (float)cz);
+      v3 lw, hw;
+      v3 ql = vsub(g->lo, o0), qh = vsub(g->hi, o0);
+      v3 c0 = V3(o[0] * ql.x + o[3] * ql.y + o[6] * ql.z, o[1] * ql.x + o[4] * ql.y + o[7] * ql.z, o[2] * ql.x + o[5] * ql.y + o[8] * ql.z);
+      v3 c1 = V3(o[0] * qh.x + o[3] * qh.y + o[6] * qh.z, o[1] * qh.x + o[4] * qh.y + o[7] * qh.z, o[2] * qh.x + o[5] * qh.y + o[8] * qh.z);
+      lw = V3(pt_minf(c0.x, c1.x), 0, pt_minf(c0.z, c1.z)), hw = V3(pt_maxf(c0.x, c1.x), 0, pt_maxf(c0.z, c1.z));
+      int gx0 = (int)floorf((lw.x - (float)p->lo[0] / PT_FIX) / 5.0f), gx1 = (int)floorf((hw.x - (float)p->lo[0] / PT_FIX) / 5.0f);
+      int gz0 = (int)floorf((lw.z - (float)p->lo[2] / PT_FIX) / 5.0f), gz1 = (int)floorf((hw.z - (float)p->lo[2] / PT_FIX) / 5.0f);
+      (void)a;
+      if (cx < gx0 || cx > gx1 || cz < gz0 || cz > gz1) continue;
+      for (int t = 0; t < p->ncol; t++) {
+        /* (its cells, as tools/pack.py: its box 0.05 m wider, in metres) */
+        double x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+        for (int k = 0; k < 3; k++) {
+          x0 = fmin(x0, v[t][k][0] / 256.0), x1 = fmax(x1, v[t][k][0] / 256.0);
+          z0 = fmin(z0, v[t][k][2] / 256.0), z1 = fmax(z1, v[t][k][2] / 256.0);
+        }
+        int a0 = (int)floor((x0 - p->lo[0] / 256.0 - 0.05) / 5), a1 = (int)floor((x1 - p->lo[0] / 256.0 + 0.05) / 5);
+        int b0 = (int)floor((z0 - p->lo[2] / 256.0 - 0.05) / 5), b1 = (int)floor((z1 - p->lo[2] / 256.0 + 0.05) / 5);
+        a0 = a0 < 0 ? 0 : a0 >= p->gx ? p->gx - 1 : a0, a1 = a1 < 0 ? 0 : a1 >= p->gx ? p->gx - 1 : a1;
+        b0 = b0 < 0 ? 0 : b0 >= p->gz ? p->gz - 1 : b0, b1 = b1 < 0 ? 0 : b1 >= p->gz ? p->gz - 1 : b1;
+        if (cx < a0 || cx > a1 || cz < b0 || cz > b1 || seen[t]) continue;
+        seen[t] = 1;
+        if (t < 32 && !(mask & (1u << t))) continue;
+        v3 w[3];
+        for (int k = 0; k < 3; k++) {
+          v3 lp = V3((float)v[t][k][0] / PT_FIX, (float)v[t][k][1] / PT_FIX, (float)v[t][k][2] / PT_FIX);
+          w[k] = vadd(V3(o[0] * lp.x + o[1] * lp.y + o[2] * lp.z, o[3] * lp.x + o[4] * lp.y + o[5] * lp.z,
+                         o[6] * lp.x + o[7] * lp.y + o[8] * lp.z), o0);
+        }
+        float bx0 = pt_minf(w[0].x, pt_minf(w[1].x, w[2].x)), bx1 = pt_maxf(w[0].x, pt_maxf(w[1].x, w[2].x));
+        float by0 = pt_minf(w[0].y, pt_minf(w[1].y, w[2].y)), by1 = pt_maxf(w[0].y, pt_maxf(w[1].y, w[2].y));
+        float bz0 = pt_minf(w[0].z, pt_minf(w[1].z, w[2].z)), bz1 = pt_maxf(w[0].z, pt_maxf(w[1].z, w[2].z));
+        if (bx0 > g->hi.x || bx1 < g->lo.x || by0 > g->hi.y || by1 < g->lo.y || bz0 > g->hi.z || bz1 < g->lo.z) continue;
+        if (!(vlen(vcross(vsub(w[1], w[0]), vsub(w[2], w[0]))) > 1e-9f)) continue;
+        if (g->n < PT_CACHE) g->out[g->n].a = w[0], g->out[g->n].b = w[1], g->out[g->n].c = w[2];
+        g->n++;
+      }
+    }
+  (void)i;
+}
+static void test_gather(void) {
+  static wtri got[PT_CACHE], want[PT_CACHE * 4];
+  int bad = 0, n = 0, most = 0;
+  for (int t = 0; t < PT_NTRACKS; t++) {
+    world_load(t);
+    route_load(t);
+    car_reset(&c1);
+    for (uint32_t f = 0; f < 600000 && !c1.finish; f++) {
+      car_step(&c1, route_keys(f));
+      if (f % 97) continue;
+      /* round the car, and somewhere off it */
+      for (int j = 0; j < 2; j++) {
+        v3 c = j ? vadd(c1.pos, V3((float)(f % 13) - 6.0f, (float)(f % 7) - 3.0f, (float)(f % 11) - 5.0f)) : c1.pos;
+        v3 h = V3(5.0f, 5.0f, 5.0f);
+        int k = world_gather(vsub(c, h), vadd(c, h), got, PT_CACHE);
+        ref_t r = {vsub(c, h), vadd(c, h), want, 0};
+        world_query(r.lo, r.hi, ref_inst, &r);
+        int m = 0;
+        for (int q = 0; q < k && m < r.n; q++, m++)
+          if (memcmp(&got[q].a, &want[m].a, sizeof(v3)) || memcmp(&got[q].b, &want[m].b, sizeof(v3)) ||
+              memcmp(&got[q].c, &want[m].c, sizeof(v3)))
+            break;
+        /* (the mountains come after the track's) */
+        if (m != (r.n < PT_CACHE ? r.n : PT_CACHE)) bad++;
+        n++, most = r.n > most ? r.n : most;
+      }
+    }
+  }
+  CHECK(!bad, "%d of %d gathers not as the grid gave them", bad, n);
+  printf("gathers: %d, as the grid gave them (up to %d triangles)\n", n, most);
 }
 
 /* ---------------------------------------------------------------- the tests */
@@ -276,7 +447,8 @@ static int loaded = -1;
    Tracks, Back, Back, the quit question: Down, OK */
 static uint32_t script_all(uint32_t n) {
   if (ui.screen == V_RACE) {
-    if (loaded != sv.p.track) route_load(sv.p.track), loaded = sv.p.track;
+    int t = world_track_of(sv.p.track);
+    if (loaded != t) route_load(t), loaded = t;
     return to_pk(route_keys(car.frames));
   }
   if (n & 1) return 0;              /* (keys go up between presses) */
@@ -286,7 +458,7 @@ static uint32_t script_all(uint32_t n) {
     case V_GUIDE: return PK_OK;
     case V_QUIT: return ui.sel ? PK_OK : PK_DOWN;
     case V_RESULT:
-      if (sv.p.track == PT_NTRACKS - 1) {
+      if (world_track_of(sv.p.track) == PT_NTRACKS - 1) {
         app_phase = 1;
         return ui.sel == RES_TRACKS ? PK_OK : PK_DOWN;
       }
@@ -317,7 +489,8 @@ static void test_app(void) {
   bool ok = save_load(&f);
   CHECK(ok, "no save after the races");
   for (int t = 0; t < PT_NTRACKS && ok; t++)
-    CHECK(f.p.best[t] == pt_route_ms[t], "app: %s's best %u, its run %u", pt_tracks[t].name, f.p.best[t], pt_route_ms[t]);
+    CHECK(f.p.best[pt_tracks[t].id] == pt_route_ms[t], "app: %s's best %u, its run %u", pt_tracks[t].name,
+          f.p.best[pt_tracks[t].id], pt_route_ms[t]);
   CHECK(ok && f.p.finishes == PT_NTRACKS, "app: %u finishes", ok ? f.p.finishes : 0);
   CHECK(ok && f.p.guide == 1, "app: the guide wasn't marked read");
   /* ghosts: the last ones raced, as many as fit */
@@ -325,14 +498,15 @@ static void test_app(void) {
   int kept = 0;
   ghost_entry g;
   for (int t = 0; t < PT_NTRACKS; t++)
-    if (ghosts_find(t, &g)) {
+    if (ghosts_find(pt_tracks[t].id, &g)) {
       kept++;
       CHECK(g.ms == pt_route_ms[t], "app: %s's ghost has %u ms", pt_tracks[t].name, g.ms);
     }
   uint32_t glen;
   CHECK(file_data(PT_GHOST_NAME, &glen) && glen <= PT_GHOST_BYTES, "app: the ghosts' file");
-  CHECK(ghosts_find(PT_NTRACKS - 1, &g) || pt_route_ms[PT_NTRACKS - 1] > 130000, "app: the last track's ghost is missing");
-  printf("app: 17 tracks through the menus, %d ghosts kept (%u bytes)\n", kept, glen);
+  CHECK(ghosts_find(pt_tracks[PT_NTRACKS - 1].id, &g) || pt_route_ms[PT_NTRACKS - 1] > 130000,
+        "app: the last track's ghost is missing");
+  printf("app: %d tracks through the menus, %d ghosts kept (%u bytes)\n", PT_NTRACKS, kept, glen);
 }
 
 /* the ghost follows the run it was made from */
@@ -445,7 +619,7 @@ static void test_saves(void) {
   pt_file a, b;
   CHECK(!save_load(&a), "a save without files");
   pt_fresh(&a.p);
-  for (int t = 0; t < PT_NTRACKS; t++) {
+  for (int t = 0; t < PT_NOFFICIAL; t++) {
     a.p.best[t] = 30000u + (uint32_t)t * 1111u;
     for (int k = 0; k < 3; k++) a.p.split[t][k] = 5000u * (uint32_t)(k + 1) + (uint32_t)t;
   }
@@ -546,7 +720,7 @@ static void test_ghost_file(void) {
   CHECK(!ghosts_find(0, &g), "a ghost without a file");
   static uint8_t data[PT_GHOST_MAX];
   for (int i = 0; i < PT_GHOST_MAX; i++) data[i] = (uint8_t)(i * 7 + 3);
-  for (int t = 0; t < PT_NTRACKS; t++) {
+  for (int t = 0; t < PT_NOFFICIAL; t++) {
     uint16_t len = (uint16_t)(1500 + t * 300);
     CHECK(ghosts_put(t, 40000u + (uint32_t)t, data, len), "ghost %d not written", t);
     CHECK(ghosts_find(t, &g) && g.len == len && g.ms == 40000u + (uint32_t)t && !memcmp(g.data, data, len),
@@ -556,7 +730,7 @@ static void test_ghost_file(void) {
   uint8_t *d = file_data(PT_GHOST_NAME, &n);
   CHECK(d && n <= PT_GHOST_BYTES, "the ghosts' file is %u bytes", n);
   ghosts_load();
-  CHECK(ghosts_find(PT_NTRACKS - 1, &g) && !ghosts_find(0, &g), "the ghosts kept aren't the last ones raced");
+  CHECK(ghosts_find(PT_NOFFICIAL - 1, &g) && !ghosts_find(0, &g), "the ghosts kept aren't the last ones raced");
   /* a long ghost pushes the others out, a short one keeps them */
   CHECK(ghosts_put(5, 99999, data, PT_GHOST_MAX), "the longest ghost wasn't kept");
   CHECK(ghosts_find(5, &g) && g.len == PT_GHOST_MAX, "the longest ghost didn't read back");
@@ -635,7 +809,7 @@ int main(int argc, char **argv) {
       car_step(&car, route_keys(f));
       if (f % 33 == 0) chase_update(&chase, &cam, 0.033f, car.pos, car.rot, car.speed);
     }
-    sv.p.track = (uint8_t)t;
+    sv.p.track = pt_tracks[t].id;
     rd_detail = argc > 5 ? atoi(argv[5]) : RD_LEVELS - 1;
     render_race(&car, &chase, 0.0f);
     printf("track %s frame %u pos %.2f %.2f %.2f speed %.1f cp %d tris %d (mountains %d, chunks %d)%s\n", pt_tracks[t].name, car.frames,
@@ -672,15 +846,15 @@ int main(int argc, char **argv) {
     pt_fresh(&sv.p);
     sv.p.guide = 1;
     for (int t = 0; t < PT_NTRACKS; t++)
-      if (t % 3 != 2) sv.p.best[t] = 31000u + (uint32_t)t * 2345u;
+      if (t % 3 != 2) sv.p.best[pt_tracks[t].id] = 31000u + (uint32_t)t * 2345u;
     rd_detail = RD_LEVELS - 1;
     world_load(0);
     car_reset(&car);
     look = car_look_of(&car);
     memset(&ui, 0, sizeof ui);
     static const struct { uint8_t screen, sel, page, tab; const char *name; } S[] = {
-      {V_TITLE, 0, 0, 0, "title"}, {V_QUIT, 1, 0, 0, "quit"}, {V_TRACKS, 1, 0, 0, "tracks"},
-      {V_TRACKS, 2, 0, 2, "tracks_desert"}, {V_CAR, 0, 0, 0, "car"}, {V_GUIDE, 0, 0, 0, "guide"},
+      {V_TITLE, 0, 0, 0, "title"}, {V_QUIT, 1, 0, 0, "quit"}, {V_TRACKS, 0, 0, 0, "tracks"},
+      {V_TRACKS, 0, 0, 2, "tracks_desert"}, {V_CAR, 0, 0, 0, "car"}, {V_GUIDE, 0, 0, 0, "guide"},
       {V_HELP, 0, 1, 0, "help2"}, {V_HELP, 0, 2, 0, "help3"},
     };
     for (unsigned i = 0; i < sizeof S / sizeof S[0]; i++) {
@@ -758,7 +932,7 @@ int main(int argc, char **argv) {
     route_load(t);
     car_reset(&car);
     chase_reset(&chase, car.pos, car.rot);
-    sv.p.track = (uint8_t)t;
+    sv.p.track = pt_tracks[t].id;
     rd_detail = RD_LEVELS - 1;
     int n = 0;
     for (uint32_t f = 0; f < ms; f++) {
@@ -778,6 +952,8 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "test")) {
     const char *only = getenv("ONLY");
 #define PART(name, call) if (want(only, name)) { call; fflush(stdout); }
+    PART("data", test_data());
+    PART("gather", test_gather());
     PART("runs", test_runs());
     PART("checkpoints", test_checkpoints());
     PART("respawn", test_respawn());

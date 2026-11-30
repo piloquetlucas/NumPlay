@@ -1,4 +1,4 @@
-/* PolyTrack for the NumWorks calculator: Kodub's low-poly time trial racer, its 17 official tracks, its car and its
+/* PolyTrack for the NumWorks calculator: Kodub's low-poly time trial racer, three of its official tracks, its car and its
  * physics, made for NumPlay. The physics is in car.c (1 ms frames, as the game), the track in world.c, the picture in
  * render.c, the screens in draw.c, the saves in save.c and the ghost in ghost.c.
  *
@@ -32,6 +32,9 @@ __attribute__((used, externally_visible))
 uint32_t perf_frames, perf_max, perf_slow;
 #define MAX_STEPS 120               /* frames of physics at most between two pictures (else the game slows) */
 
+/* the track raced (sv.p.track is its official number) */
+static int cur(void) { return world_track_of(sv.p.track); }
+
 static void save(void) {
   ui.save_failed = !save_write(&sv);
   saved_at = now;
@@ -39,7 +42,7 @@ static void save(void) {
 
 /* ------------------------------------------------------------------ races */
 static void race_begin(void) {
-  world_load(sv.p.track);
+  world_load(cur());
   car_reset(&car);
   look = car_look_of(&car);
   look.paint = sv.p.paint;
@@ -152,8 +155,8 @@ static bool keys_menu(uint32_t hit) {
       else if (hit & PK_OK) switch (ui.sel) {
           case MENU_PLAY:
             ui.screen = V_TRACKS;
-            ui.tab = (uint8_t)pt_tracks[sv.p.track].env;
-            ui.sel = (uint8_t)tab_row_of(sv.p.track);
+            ui.tab = (uint8_t)pt_tracks[cur()].env;
+            ui.sel = (uint8_t)tab_row_of(cur());
             break;
           case MENU_CAR: ui.screen = V_CAR; break;
           default: ui.screen = V_HELP, ui.page = 0, ui.under = V_TITLE; break;
@@ -178,7 +181,7 @@ static bool keys_menu(uint32_t hit) {
       }
       if (hit & PK_BACK) ui.screen = V_TITLE, ui.sel = MENU_PLAY;
       else if (hit & PK_OK) {
-        sv.p.track = (uint8_t)track_of_tab(ui.tab, ui.sel);
+        sv.p.track = pt_tracks[track_of_tab(ui.tab, ui.sel)].id;
         save();
         start_or_guide();
       }
@@ -226,8 +229,8 @@ static bool keys_menu(uint32_t hit) {
         if (ui.sel == 0) ui.screen = V_RACE;
         else if (ui.sel == 1) {
           ui.screen = V_TRACKS;
-          ui.tab = (uint8_t)pt_tracks[sv.p.track].env;
-          ui.sel = (uint8_t)tab_row_of(sv.p.track);
+          ui.tab = (uint8_t)pt_tracks[cur()].env;
+          ui.sel = (uint8_t)tab_row_of(cur());
         } else return true;
       }
       break;
@@ -237,11 +240,11 @@ static bool keys_menu(uint32_t hit) {
       if (hit & PK_RESTART) race_begin();
       else if (hit & PK_OK) {
         if (ui.sel == RES_AGAIN) race_begin();
-        else if (ui.sel == RES_NEXT) sv.p.track = (uint8_t)((sv.p.track + 1) % PT_NTRACKS), save(), race_begin();
+        else if (ui.sel == RES_NEXT) sv.p.track = pt_tracks[(cur() + 1) % PT_NTRACKS].id, save(), race_begin();
         else {
           ui.screen = V_TRACKS;
-          ui.tab = (uint8_t)pt_tracks[sv.p.track].env;
-          ui.sel = (uint8_t)tab_row_of(sv.p.track);
+          ui.tab = (uint8_t)pt_tracks[cur()].env;
+          ui.sel = (uint8_t)tab_row_of(cur());
         }
       }
       break;
@@ -256,7 +259,7 @@ int main(void) {
   now = plat_millis();
   save_load(&sv);
   ghosts_load();
-  world_load(sv.p.track);
+  world_load(cur());
   car_reset(&car);
   ui.screen = V_TITLE;
   uint32_t stale = plat_keys(), prev_keys = stale, rep_at = 0, last = now, frame_at = 0, spin0 = now;
@@ -340,7 +343,10 @@ int main(void) {
       frame_at = now;
       dirty = false;
     } else {
-      plat_sleep(moving ? 1 : 10);
+      /* (nothing to do until the next frame is due, or in a still screen a key: the time goes back to the
+         calculator; the physics catches up in one go next time round) */
+      uint32_t wait = moving ? min_frame - (now - frame_at) : 20;
+      plat_sleep(wait < 1 || wait > 50 ? 1 : wait);
     }
   }
   save();

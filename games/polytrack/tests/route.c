@@ -84,7 +84,9 @@ static void build_field(void) {
   v3 lo = V3(1e9f, 1e9f, 1e9f), hi = V3(-1e9f, -1e9f, -1e9f);
   for (int i = 0; i < t->ninst; i++) {
     v3 a, b;
-    world_box(world_inst(i), &a, &b);
+    pt_inst inst;
+    world_inst(i, &inst);
+    world_box(&inst, &a, &b);
     lo = V3(pt_minf(lo.x, a.x), pt_minf(lo.y, a.y), pt_minf(lo.z, a.z));
     hi = V3(pt_maxf(hi.x, b.x), pt_maxf(hi.y, b.y), pt_maxf(hi.z, b.z));
   }
@@ -101,15 +103,21 @@ static void build_field(void) {
   int nwall = 0, cap = 0;
   /* every physics triangle */
   for (int i = 0; i < t->ninst; i++) {
-    const pt_inst *in = world_inst(i);
+    pt_inst inst;
+    world_inst(i, &inst);
+    const pt_inst *in = &inst;
     const pt_part *p = &pt_parts[in->part];
     uint32_t mask = p->simple ? pt_masks[t->mask + in->mask] : 0xFFFFFFFFu;
+    pt_reader rd = pt_col_reader(p);
+    int next = 0;
     for (int k = 0; k < p->ncol; k++) {
+      int tr[3];
+      for (int j = 0; j < 3; j++) tr[j] = pt_vnum(&rd, &next, PT_KCOL);
       if (k < 32 && !(mask & (1u << k))) continue;
-      const uint16_t *tr = &pt_ctri[(p->col + k) * 3];
       v3 v[3];
       for (int j = 0; j < 3; j++) {
-        const int16_t *q = &pt_pool[(p->vbase + tr[j]) * 3];
+        int32_t q[3];
+        pt_vertex(p, (uint32_t)tr[j], q);
         v[j] = world_apply(in, V3((float)q[0] / PT_FIX, (float)q[1] / PT_FIX, (float)q[2] / PT_FIX));
       }
       v3 nn = vnorm(vcross(vsub(v[1], v[0]), vsub(v[2], v[0])));
@@ -135,7 +143,9 @@ static void build_field(void) {
       }
   /* not inside blocks */
   for (int i = 0; i < t->ninst; i++) {
-    const pt_inst *in = world_inst(i);
+    pt_inst inst;
+    world_inst(i, &inst);
+    const pt_inst *in = &inst;
     int id = pt_part_id[in->part];
     if (id != 29 && id != 53 && id != 54) continue;   /* Block, HalfBlock, QuarterBlock */
     v3 a, b;

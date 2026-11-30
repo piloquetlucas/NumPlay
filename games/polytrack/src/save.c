@@ -16,7 +16,7 @@ uint32_t pt_sum(const void *data, uint32_t n) {
 void pt_fresh(pt_profile *p) { memset(p, 0, sizeof *p); }
 
 static bool profile_ok(const pt_profile *p) {
-  for (int t = 0; t < PT_NTRACKS; t++) {
+  for (int t = 0; t < PT_NOFFICIAL; t++) {
     if (p->best[t] > PT_MAX_TIME) return false;
     for (int k = 0; k < PT_SPLITS; k++) {
       uint32_t s = p->split[t][k];
@@ -24,7 +24,7 @@ static bool profile_ok(const pt_profile *p) {
       if (k && s && s < p->split[t][k - 1]) return false;
     }
   }
-  return p->track < PT_NTRACKS && p->paint < PT_PAINTS && p->view <= 1 && p->guide <= 1;
+  return p->track < PT_NOFFICIAL && p->paint < PT_PAINTS && p->view <= 1 && p->guide <= 1;
 }
 
 bool pt_file_ok(const pt_file *f) {
@@ -138,7 +138,7 @@ static bool gfile_ok(const uint8_t *d, uint32_t n) {
   uint32_t o = 8;
   for (int i = 0; i < count; i++) {
     if (o + 8 > n - 4) return false;
-    if (d[o] >= PT_NTRACKS) return false;
+    if (d[o] >= PT_NOFFICIAL) return false;
     uint32_t len = (uint32_t)(d[o + 2] | d[o + 3] << 8);
     uint32_t ms;
     memcpy(&ms, d + o + 4, 4);
