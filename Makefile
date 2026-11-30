@@ -33,6 +33,9 @@ EADK_CFLAGS := $(shell $(NWLINK) eadk-cflags-device)
 $(B)/games.mk: games/games.json tools/games_mk.py | $(B)
 	$(PY) tools/games_mk.py $< > $@
 -include $(B)/games.mk
+# the big games that build as a NumPlay module (a `module` target in their Makefile): they share the launcher's
+# C library, maths, C++ runtime, drawing and fonts (the kit's base.o); the others still come from their own .nwa
+XL_NWA := $(foreach g,$(XL_GAMES),$(if $(shell grep -qE '^module:' games/$(g)/Makefile && echo y),,$(g)))
 
 LAUNCHER_SRC = $(wildcard launcher/src/*.c)
 LAUNCHER_H = $(wildcard launcher/src/*.h games/common/*.h)
@@ -59,7 +62,7 @@ ENTRY = main
 # A big game (XL_GAMES) becomes one from its own .nwa, which has its libraries in it. Its heap is the
 # RAM after its own in the arena: its _heap_start is np_<game>_heap and its malloc's _sbrk the launcher's.
 $(B)/modules/%.o: FORCE | $(B)
-	@if [ -n "$(filter $*,$(XL_GAMES))" ]; then $(MAKE) --no-print-directory -C games/$* build NWLINK="$(NWLINK)" $(if $(filter $*,$(GAMES_REDIRECT)),$(call GAME_REDIRECT_ARG,$*),); \
+	@if [ -n "$(filter $*,$(XL_NWA))" ]; then $(MAKE) --no-print-directory -C games/$* build NWLINK="$(NWLINK)" $(if $(filter $*,$(GAMES_REDIRECT)),$(call GAME_REDIRECT_ARG,$*),); \
 	else $(MAKE) --no-print-directory -C games/$* module NWLINK="$(NWLINK)" $(if $(filter $*,$(GAMES_REDIRECT)),$(call GAME_REDIRECT_ARG,$*),); fi
 	$(ARM_LD) -r -d -z noexecstack --force-group-allocation -T tools/module.ld $(MOD_$*) -o $(B)/modules/$*.1.o
 	$(ARM_OBJCOPY) --keep-global-symbol=$(or $(ENTRY_$*),$(ENTRY)) \
@@ -110,12 +113,12 @@ $(KIT)/games/%.o: $(B)/modules/%.o $(B)/arm/entry_%.o $(B)/arm/marks_%.o
 # The big games bring their libraries along: they only call the launcher (KIT_API, which tools/kit.py
 # checks), so base.o is the same without them.
 KIT_API = numplay_launcher np_keyboard_scan np_event_get np_display_draw_string np_sbrk
-KIT_SMALL = $(foreach g,$(filter-out $(XL_GAMES),$(GAMES)),$(KIT)/games/$(g).o)
+KIT_SMALL = $(foreach g,$(filter-out $(XL_NWA),$(GAMES)),$(KIT)/games/$(g).o)
 $(KIT)/base.o: $(LAUNCHER_OBJS) $(KIT_SMALL) tools/kit_base.ld
 	$(ARM_CC) $(ARM_CFLAGS) -nostartfiles --specs=nano.specs -Wl,--relocatable -Wl,--unique -Wl,--gc-sections \
 	  -Wl,-e,main -Wl,-u,eadk_api_level -Wl,-T,tools/kit_base.ld -flinker-output=nolto-rel $(LAUNCHER_OBJS) \
 	  $(foreach s,$(KIT_API),-Wl,-u,$(s)) \
-	  $$(arm-none-eabi-nm -u $(KIT_SMALL) | awk '$$1 == "U" || $$1 == "w" {print "-Wl,-u," $$2}' | sort -u) -lm -lgcc -o $@
+	  $$(arm-none-eabi-nm -u $(KIT_SMALL) | awk '$$1 == "U" || $$1 == "w" {print "-Wl,-u," $$2}' | sort -u) -lm -lgcc -lsupc++_nano -o $@
 
 
 # ------------------------------------------------------------------ the big games: each from its own .nwa
@@ -130,7 +133,8 @@ APP_dune = $(B)/games/dune/dune.nwa:Dune.nwa
 APP_angrybirds = $(B)/games/angrybirds/angrybirds.nwa:AngryBirds.nwa
 APP_polytrack = $(B)/games/polytrack/polytrack.nwa:PolyTrack.nwa
 APP_amongus = $(B)/games/amongus/amongus.nwa:AmongUs.nwa
-$(foreach g,$(XL_GAMES),$(eval MOD_$(g) = $$(word 1,$$(subst :, ,$$(APP_$(g))))))
+$(foreach g,$(XL_NWA),$(eval MOD_$(g) = $$(word 1,$$(subst :, ,$$(APP_$(g))))))
+$(foreach g,$(filter-out $(XL_NWA),$(XL_GAMES)),$(eval MOD_$(g) = $(B)/games/$(g)/module.o))
 
 # ------------------------------------------------------------------ NumPlay.nwa
 NAME_NumPlay = "NumPlay"

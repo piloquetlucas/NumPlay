@@ -81,4 +81,4 @@ $(BUILD)/sim-module.o: src/crossy.c | $(BUILD)
 PORT_ID = crossyroad
 PORT_NAME = Crossy Road
 PORT_SRC = src/crossy.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

@@ -52,4 +52,4 @@ sprites:
 PORT_ID = dinorun
 PORT_NAME = Chrome Dino
 PORT_SRC = src/main.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

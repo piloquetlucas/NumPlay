@@ -49,6 +49,13 @@ uint32_t np_game_ram_missing(int i) {
 
 /* (the heap of the game running now: from its own RAM's end to the app's, _heap_end) */
 static uint8_t *heap_top;
+#if !NP_SIMULATOR
+/* The C library is shared by every game (the kit's base.o): its malloc too, which takes its memory from
+ * _sbrk, the running game's heap; and it starts afresh with each game. */
+void *_sbrk(ptrdiff_t incr) __attribute__((alias("np_sbrk")));
+extern void *__malloc_free_list __attribute__((weak));
+extern void *__malloc_sbrk_start __attribute__((weak));
+#endif
 void *np_sbrk(ptrdiff_t incr) {
   uint8_t *old = heap_top;
   if (incr > (ptrdiff_t)(np_arena + np_arena_room() - old)) return (void *)-1;
@@ -63,5 +70,9 @@ void np_game_run(int i) {
   if (g->data_size) memcpy(g->data, g->data_init, g->data_size);
   if (g->bss_size) memset(g->bss, 0, g->bss_size);
   heap_top = heap_of(g);
+#if !NP_SIMULATOR
+  if (&__malloc_free_list) __malloc_free_list = 0;
+  if (&__malloc_sbrk_start) __malloc_sbrk_start = 0;
+#endif
   g->main();
 }

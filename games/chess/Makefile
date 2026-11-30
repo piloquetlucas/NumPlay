@@ -65,4 +65,4 @@ $(BUILD_DIR)/sim-module.o: src/main.c src/chess.c src/chess.h src/sprites.h | $(
 PORT_ID = chess
 PORT_NAME = Chess
 PORT_SRC = src/main.c src/chess.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

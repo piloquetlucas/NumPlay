@@ -86,4 +86,4 @@ test: build/play
 PORT_ID = towerblock
 PORT_NAME = Tower Blocks
 PORT_SRC = src/main.c ../../launcher/src/gfx.c ../../launcher/src/xfont.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

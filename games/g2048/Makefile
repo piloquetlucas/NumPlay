@@ -59,4 +59,4 @@ $(BUILD_DIR)/sim-module.o: $(SRC) $(HEADERS) | $(BUILD_DIR)
 PORT_ID = g2048
 PORT_NAME = 2048
 PORT_SRC = src/main.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

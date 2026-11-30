@@ -87,4 +87,4 @@ test: build/play
 PORT_ID = suika
 PORT_NAME = Suika Game
 PORT_SRC = src/main.c ../../launcher/src/gfx.c ../../launcher/src/icons.c ../../launcher/src/xfont.c
-include ../../platform/port.mk
+-include ../../platform/port.mk

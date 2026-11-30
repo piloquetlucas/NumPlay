@@ -54,4 +54,4 @@ $(BUILD_DIR)/sim-module.o: $(SRC) $(HEADERS) | $(BUILD_DIR)
 PORT_ID = breakout
 PORT_NAME = Block Breaker
 PORT_SRC = src/main.c
-include ../../platform/port.mk
+-include ../../platform/port.mk
