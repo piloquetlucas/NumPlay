@@ -1,9 +1,12 @@
-/* Stickman Hook's pictures, from its web build (tools/data.py: do not edit). */
+/* Stickman Hook's pictures, from its web build (tools/data.py, then tools/shrink.py: do not edit). */
 #ifndef SH_ART_H
 #define SH_ART_H
 #include <stdint.h>
-/* offset: in sh_pixels; with its top bit, packed (np_lz.h) after a 16-bit size */
-typedef struct { uint32_t offset; uint16_t palette; uint8_t w, h; int8_t x, y; } sh_sprite;
+/* offset: in sh_pixels, packed (tools/shrink.py, draw.c's unpack()); palette: in sh_palettes, and in its
+   top bits the zoom (1 to 3) it's drawn at; w, h, x, y: in its own pixels */
+typedef struct { uint16_t offset, palette; uint8_t w, h; int8_t x, y; } sh_sprite;
+#define SH_PALETTE(s) ((s)->palette & 0xFFF)
+#define SH_ZOOM(s) ((s)->palette >> 12)
 typedef struct { uint8_t height, width[64], advance[64]; uint16_t offset[64]; const uint8_t *glyphs; } sh_font;
 #define SPR_TITLE 0
 #define SPR_HOOK 1
@@ -432,7 +435,10 @@ typedef struct { uint8_t height, width[64], advance[64]; uint16_t offset[64]; co
 #define SPR_SKIN22_MINI 424
 #define SH_SPRITES 425
 extern const sh_sprite sh_sprites[];
+#define SH_PIXEL_BYTES 24542
+#define SH_PALETTE_ENTRIES 888
 extern const uint8_t sh_pixels[];
+extern const uint8_t sh_prior[32][16];   /* odds of a 0 bit, of 256 */
 extern const uint16_t sh_palettes[];
 extern const uint16_t sh_gradients[2][240];
 extern const uint8_t sh_rays[32];

@@ -461,6 +461,10 @@ typedef struct { const char *name; uint16_t price; uint32_t surface, line, sky, 
         f.write("\n".join(art.decl) + "\n#endif\n")
     total = sum(art.sizes.values())
     print("art:", ", ".join(f"{k} {v // 1024} KB" for k, v in art.sizes.items()), f"= {total // 1024} KB")
+    # then kept smaller for the calculator (tools/shrink.py)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import shrink
+    shrink.main()
 
 
 if __name__ == "__main__":

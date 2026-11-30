@@ -199,7 +199,9 @@ int main(void) {
       shown = view.screen;
       moved = true;
     }
-    if ((moved && now - drawn >= (view.screen == S_PLAY ? 0u : 33u)) || hit) {
+    /* 30 pictures a second at most (the steps go on at 60 a second, the keys read each time); what's left of
+       each 60th of a second is slept in a level, of each 30 ms on the menus */
+    if ((moved && now - drawn >= 30) || hit) {
       sync_view(now);
       uint32_t t0 = plat_millis();
       sh_draw(&view, plat_push);
@@ -210,9 +212,11 @@ int main(void) {
         if (spent > perf_max) perf_max = spent;
         if (spent > 33) perf_slow++;
       }
-    } else {
-      plat_sleep(2);
     }
+    uint32_t busy = plat_millis() - now, period = view.screen == S_PLAY ? 16 : 30;
+    uint32_t wait = busy < period ? period - busy : 0, due = now - drawn < 30 ? 30 - (now - drawn) : 0;
+    if (due > busy && due - busy < wait) wait = due - busy;   /* (up for the next picture on time) */
+    if (wait) plat_sleep(wait);
   }
   save_write(&prof);
   return plat_end();

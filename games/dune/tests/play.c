@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include "art_sums.h"
 
 /* ---------------------------------------------------------------- the calculator, on a computer */
 static uint16_t fb[240][320];
@@ -656,6 +657,53 @@ static void bench(void) {
   }
 }
 
+/* ---------------------------------------------------------------- the pictures, smaller (tools/shrink.py) */
+void dn_test_row(const dn_rle *p, int sy, uint8_t *out);
+void dn_test_draw(const dn_rle *p, int sy, int dx, uint16_t none, uint16_t *out);
+static uint32_t fnv(uint32_t f, unsigned v) { return (f ^ v) * 16777619u; }
+/* a glyph's coverage as draw.c reads it (art.h: 2 bits a pixel, 4 to a byte lowest first), 0 to 15 */
+static unsigned cov(const uint8_t *p, unsigned i) { return (p[i >> 2] >> (2 * (i & 3)) & 3) * 5; }
+static void pictures(void) {
+  static uint8_t row[1280];
+  static uint16_t drawn[320];
+  int n = (int)(sizeof rle_sums / sizeof rle_sums[0]), g = (int)(sizeof glyph_sums / sizeof glyph_sums[0]);
+  for (int i = 0; i < n; i++) {
+    const dn_rle *p = rle_sums[i].p;
+    CHECK(p->w == rle_sums[i].w && p->h == rle_sums[i].h && p->z >= 1 && p->z <= 3 && p->w <= sizeof row, "picture %d", i);
+    uint32_t f = 2166136261u;
+    for (int y = 0; y < p->h; y++) {
+      memset(row, 0xEE, sizeof row);
+      dn_test_row(p, y, row);
+      for (int x = 0; x < p->w; x++) f = fnv(f, row[x]);
+      /* drawn: the same colours, nothing past its edges (each part of a wide one in turn, and cut on the left) */
+      for (int dx = 7; dx + p->w > 0; dx -= 320) {
+        dn_test_draw(p, y, dx, 0x1234, drawn);
+        for (int x = 0; x < 320; x++) {
+          int u = x - dx;
+          uint16_t want = u < 0 || u >= p->w || !row[u] ? 0x1234 : p->pal[row[u]];
+          if (drawn[x] != want) {
+            CHECK(0, "picture %d row %d drawn at %d: pixel %d", i, y, dx, x);
+            break;
+          }
+        }
+      }
+    }
+    CHECK(f == rle_sums[i].sum, "picture %d (%dx%d) reads wrong", i, p->w, p->h);
+  }
+  for (int i = 0; i < g; i++) {
+    const dn_font *ft = glyph_sums[i].f;
+    const dn_glyph *q = &ft->g[glyph_sums[i].glyph];
+    CHECK(q->w == glyph_sums[i].w && q->h == glyph_sums[i].h, "glyph %d", i);
+    uint32_t f = 2166136261u;
+    for (int k = 0; k < q->w * q->h; k++) f = fnv(f, cov(ft->px + q->off, (unsigned)k));
+    CHECK(f == glyph_sums[i].sum, "glyph %d reads wrong", i);
+  }
+  /* the masks drawn scaled keep their size on the screen */
+  CHECK(art_guide.w * art_guide.z >= 178 && art_cat_balls.w * art_cat_balls.z == 40 && art_crown.z == 1 && art_lock.z == 1,
+        "masks");
+  printf("pictures: %d of runs read and drawn row by row as tools/shrink.py made them, %d glyphs\n", n, g);
+}
+
 int main(int argc, char **argv) {
   if (argc >= 2 && !strcmp(argv[1], "bench")) {
     bench();
@@ -667,6 +715,7 @@ int main(int argc, char **argv) {
     cases = fopen(path, "w");
     if (cases) fprintf(cases, "{\"steps\":[");
     clock_t c0 = clock();
+    pictures();
     units();
     rides();
     oracle_cases();

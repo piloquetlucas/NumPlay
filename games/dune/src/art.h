@@ -1,16 +1,18 @@
-/* Dune's pictures and font (art.c, made by tools/data.py from the web build). */
+/* Dune's pictures and font (art.c, made by tools/data.py from the web build, then tools/shrink.py). */
 #ifndef DN_ART_H
 #define DN_ART_H
 #include <stdint.h>
 
 /* 4-bit pictures with 16 colours (index 0 transparent): stored as they are, or as rows of runs */
 typedef struct { uint16_t w, h; const uint16_t *pal; const uint8_t *px; } dn_raw;
-typedef struct { uint16_t w, h; const uint16_t *pal; const uint16_t *rows; const uint8_t *data; } dn_rle;
-/* white pictures: 4-bit coverage */
-typedef struct { uint16_t w, h; const uint8_t *px; } dn_mask;
+/* (w, h: the size it's drawn at; kept at 1 / z of it: rows holds h / z rows, rounded up, of w / z pixels) */
+typedef struct { uint16_t w, h; const uint16_t *pal; const uint16_t *rows; const uint8_t *data; uint8_t z; } dn_rle;
+/* white pictures: 4-bit coverage (drawn z times as big by mask_scaled(); z = 1 for mask()) */
+typedef struct { uint16_t w, h; const uint8_t *px; uint8_t z; } dn_mask;
 /* a sky: a picture (scale 1 or 2) or, when pic is 0, a colour for each row */
 typedef struct { uint8_t scale; uint8_t n; const uint16_t *rows; const dn_rle *pic; } dn_sky;
-/* Bango Pro: each glyph's box, its offset from the pen (y from the baseline), advance and coverage */
+/* Bango Pro: each glyph's box, its offset from the pen (y from the baseline), advance and coverage (2 bits a
+   pixel, 4 to a byte lowest first, from byte off) */
 typedef struct { uint8_t w, h; int8_t x, y; uint8_t adv; uint16_t off; } dn_glyph;
 typedef struct { const char *chars; uint8_t count, base; const dn_glyph *g; const uint8_t *px; } dn_font;
 /* the shop, as the game's BALLS and LANDSCAPES: trail gradient type (0 down, 1 along, 2 checks, 3 round from
@@ -18,57 +20,31 @@ typedef struct { const char *chars; uint8_t count, base; const dn_glyph *g; cons
 typedef struct { const char *name; uint16_t price; uint8_t rotates, type, d, n; int8_t cx, oy; const uint32_t *colors; } dn_ball_info;
 typedef struct { const char *name; uint16_t price; uint32_t surface, line, sky, ground; } dn_land_info;
 
-extern const dn_raw art_ball0;
 extern const dn_raw art_shopball0;
-extern const dn_raw art_ball1;
 extern const dn_raw art_shopball1;
-extern const dn_raw art_ball2;
 extern const dn_raw art_shopball2;
-extern const dn_raw art_ball3;
 extern const dn_raw art_shopball3;
-extern const dn_raw art_ball4;
 extern const dn_raw art_shopball4;
-extern const dn_raw art_ball5;
 extern const dn_raw art_shopball5;
-extern const dn_raw art_ball6;
 extern const dn_raw art_shopball6;
-extern const dn_raw art_ball7;
 extern const dn_raw art_shopball7;
-extern const dn_raw art_ball8;
 extern const dn_raw art_shopball8;
-extern const dn_raw art_ball9;
 extern const dn_raw art_shopball9;
-extern const dn_raw art_ball10;
 extern const dn_raw art_shopball10;
-extern const dn_raw art_ball11;
 extern const dn_raw art_shopball11;
-extern const dn_raw art_ball12;
 extern const dn_raw art_shopball12;
-extern const dn_raw art_ball13;
 extern const dn_raw art_shopball13;
-extern const dn_raw art_ball14;
 extern const dn_raw art_shopball14;
-extern const dn_raw art_ball15;
 extern const dn_raw art_shopball15;
-extern const dn_raw art_ball16;
 extern const dn_raw art_shopball16;
-extern const dn_raw art_ball17;
 extern const dn_raw art_shopball17;
-extern const dn_raw art_ball18;
 extern const dn_raw art_shopball18;
-extern const dn_raw art_ball19;
 extern const dn_raw art_shopball19;
-extern const dn_raw art_ball20;
 extern const dn_raw art_shopball20;
-extern const dn_raw art_ball21;
 extern const dn_raw art_shopball21;
-extern const dn_raw art_ball22;
 extern const dn_raw art_shopball22;
-extern const dn_raw art_ball23;
 extern const dn_raw art_shopball23;
-extern const dn_raw art_ball24;
 extern const dn_raw art_shopball24;
-extern const dn_raw art_ball25;
 extern const dn_raw art_shopball25;
 extern const dn_raw *const art_balls[26];
 extern const dn_raw *const art_shopballs[26];

@@ -36,6 +36,13 @@ $(BUILD_DIR)/dune.nwa: $(SRC) $(HEADERS) $(BUILD_DIR)/icon.o
 	$(Q) $(CC) $(CFLAGS) $(LDFLAGS) $(SRC) $(BUILD_DIR)/icon.o -lm -o $@
 	$(Q) arm-none-eabi-strip --strip-unneeded $@
 
+# NumPlay: the game as a shared module (no icon; libc, libm and libgcc left undefined: the launcher's base.o has them)
+.PHONY: module
+module: $(BUILD_DIR)/module.o
+$(BUILD_DIR)/module.o: $(SRC) $(HEADERS) | $(BUILD_DIR)
+	@echo "LD      $@"
+	$(Q) $(CC) $(CFLAGS) -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel $(SRC) -o $@
+
 $(BUILD_DIR)/icon.o: src/icon.png | $(BUILD_DIR)
 	@echo "ICON    $<"
 	$(Q) $(NWLINK) png-icon-o $< $@
@@ -66,4 +73,4 @@ PORT_ID = dune
 PORT_NAME = Dune
 PORT_SRC = src/main.c src/game.c src/draw.c src/save.c src/art.c src/plat_eadk.c
 PORT_FLAGS = -DEPSILON_XL=1
-include ../../platform/port.mk
+-include ../../platform/port.mk

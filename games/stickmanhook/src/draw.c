@@ -2,7 +2,6 @@
  * pictures (art.c) and its JUNEGULL font. A strip is pushed only when it changed. */
 #include <math.h>
 #include <string.h>
-#include "../../common/np_lz.h"
 #include "art.h"
 #include "draw.h"
 
@@ -211,22 +210,69 @@ typedef struct {
 static cmd cmds[256];   /* (a course has 240 pictures at most, a screen far fewer) */
 static int ncmd, trail_at, layer;
 
-/* the menus' big pictures are packed: unpacked here for the frame (the shop's 23 skins and its dancer at most) */
-static uint8_t unpacked[16 * 1024];
+/* every picture is packed (tools/shrink.py): unpacked here the first time it's on the screen and kept for the frames
+ * after, until the room runs short; then all go and the next frame unpacks what it shows again */
+static uint8_t unpacked[15 * 1024];
 static uint32_t unpacked_used;
-static const uint8_t *pixels(const sh_sprite *s) {
-  if (!(s->offset >> 31)) return sh_pixels + s->offset;
-  const uint8_t *z = sh_pixels + (s->offset & 0x7FFFFFFF);
+static uint16_t unpacked_at[SH_SPRITES];   /* where in `unpacked`, plus 1; 0: not unpacked */
+static bool unpacked_full;
+
+/* a picture's 4-bit pixels from its packed bytes: a range coder (LZMA's), each pixel's 4 bits read high to low
+ * with odds learnt per (the pixel on its left, whether the one above is empty), starting from sh_prior */
+static void unpack(const sh_sprite *s, uint8_t *out) {
+  uint16_t prob[32][16];
+  for (int c = 0; c < 32; c++)
+    for (int n = 0; n < 16; n++) prob[c][n] = (uint16_t)(sh_prior[c][n] << 4 | 8);
+  const uint8_t *p = sh_pixels + s->offset;
+  uint32_t range = 0xFFFFFFFFu, code = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+  p += 4;
+  unsigned w = s->w, n = w * s->h, left = 0;
+  for (unsigned i = 0, x = 0; i < n; i++) {
+    unsigned up = i >= w ? ((i - w) & 1 ? out[(i - w) >> 1] & 15 : out[(i - w) >> 1] >> 4) : 0;
+    uint16_t *pr = prob[left * 2 + !up];
+    unsigned node = 1;
+    for (int b = 0; b < 4; b++) {
+      uint32_t bound = (range >> 12) * pr[node];
+      if (code < bound) range = bound, pr[node] += (4096 - pr[node]) >> 4, node <<= 1;
+      else code -= bound, range -= bound, pr[node] -= pr[node] >> 4, node = node << 1 | 1;
+      while (range < (1u << 24)) range <<= 8, code = code << 8 | *p++;
+    }
+    unsigned v = node - 16;
+    if (i & 1) out[i >> 1] |= (uint8_t)v;
+    else out[i >> 1] = (uint8_t)(v << 4);
+    left = ++x == w ? (x = 0) : v;
+  }
+}
+
+static const uint8_t *pixels(int sprite) {
+  if (unpacked_at[sprite]) return unpacked + unpacked_at[sprite] - 1;
+  const sh_sprite *s = &sh_sprites[sprite];
   uint32_t size = ((uint32_t)s->w * s->h + 1) / 2;
-  if (unpacked_used + size > sizeof unpacked) return 0;
+  if (unpacked_used + size > sizeof unpacked) {
+    unpacked_full = true;   /* (not this frame: the next starts afresh) */
+    return 0;
+  }
   uint8_t *out = unpacked + unpacked_used;
-  if (np_lz_unpack(z + 2, (uint32_t)(z[0] | z[1] << 8), out, size) != (int32_t)size) return 0;
-  unpacked_used += size;
+  unpack(s, out);
+  unpacked_at[sprite] = (uint16_t)(unpacked_used + 1);
+  unpacked_used += (size + 1) & ~1u;
   return out;
 }
+/* at a frame's start: room for any screen's pictures (8 KB at most), or all go */
+static void unpacked_room(void) {
+  if (!unpacked_full && unpacked_used + 8 * 1024 <= sizeof unpacked) return;
+  memset(unpacked_at, 0, sizeof unpacked_at);
+  unpacked_used = 0, unpacked_full = false;
+}
+
+#ifdef HOST
+/* the tests: every picture unpacked once, into `out` (w * h 4-bit pixels) */
+void sh_unpack(int sprite, uint8_t *out) { unpack(&sh_sprites[sprite], out); }
+#endif
 
 static void put(int sprite, float x, float y, float angle, float scale, bool flip, int mode) {
   const sh_sprite *s = &sh_sprites[sprite];
+  scale *= SH_ZOOM(s);   /* (kept at half its size: drawn twice as big) */
   float sn = sinf(angle), cs = cosf(angle), l = 1e9f, r = -1e9f, t = 1e9f, b = -1e9f;
   for (int i = 0; i < 4; i++) {
     float px = (float)(s->x + (i & 1 ? s->w : 0)), py = (float)(s->y + (i & 2 ? s->h : 0));
@@ -235,7 +281,7 @@ static void put(int sprite, float x, float y, float angle, float scale, bool fli
     l = fminf(l, xx), r = fmaxf(r, xx), t = fminf(t, yy), b = fmaxf(b, yy);
   }
   if (r < 0 || l >= W || b < 0 || t >= H || ncmd == (int)(sizeof cmds / sizeof cmds[0])) return;
-  const uint8_t *px = pixels(s);
+  const uint8_t *px = pixels(sprite);
   if (!px) return;
   cmd *c = &cmds[ncmd++];
   c->px = px;
@@ -253,7 +299,7 @@ static void paint(const cmd *c, int want) {
   if (c->layer != want || c->t >= top + BAND || c->b < top) return;
   const sh_sprite *s = &sh_sprites[c->sprite];
   const uint8_t *px = c->px;
-  const uint16_t *pal = sh_palettes + s->palette;
+  const uint16_t *pal = sh_palettes + SH_PALETTE(s);
   int l = c->l < 0 ? 0 : c->l, r = c->r > W - 1 ? W - 1 : c->r;
   int a = c->t < top ? top : c->t, b = c->b > top + BAND - 1 ? top + BAND - 1 : c->b;
   for (int y = a; y <= b; y++) {
@@ -444,7 +490,8 @@ static bool at_victory(void) { return V->screen == S_VICTORY || V->screen == S_U
 
 /* the pictures of the frame, in the order they're painted */
 static void pictures(void) {
-  ncmd = 0, layer = 0, trail_at = 0, unpacked_used = 0;
+  ncmd = 0, layer = 0, trail_at = 0;
+  unpacked_room();
   if (in_level()) {
     level_pictures();
     trail_at = ncmd;

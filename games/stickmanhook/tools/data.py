@@ -507,6 +507,10 @@ def main():
     open(os.path.join(ROOT, "src", "art.h"), "w").write(h)
     open(os.path.join(ROOT, "src", "art.c"), "w").write(c)
     print(f"levels.c, art.c: {npx} bytes of pixels")
+    # then packed tighter for the calculator (tools/shrink.py)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import shrink
+    shrink.main()
 
 
 if __name__ == "__main__":

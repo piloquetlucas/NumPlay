@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 #include "art.h"
+#include "art_sums.h"
 
 /* ---------------------------------------------------------------- the calculator, on a computer */
 static uint16_t fb[240][320];
@@ -76,6 +77,36 @@ static void shot(const char *dir, const char *name) {
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static bool near(float a, float b, float e) { return fabsf(a - b) <= e; }
+
+/* ---------------------------------------------------------------- the pictures, packed (tools/shrink.py) */
+void sh_unpack(int sprite, uint8_t *out);
+__attribute__((unused)) static void pictures_check(void) {
+  static uint8_t px[128 * 128 / 2];
+  uint32_t total = 0, biggest = 0, shop = 0;
+  CHECK(sizeof art_sums / sizeof art_sums[0] == SH_SPRITES, "%d pictures", SH_SPRITES);
+  for (int i = 0; i < SH_SPRITES; i++) {
+    const sh_sprite *s = &sh_sprites[i];
+    uint32_t n = (uint32_t)s->w * s->h;
+    CHECK(s->w == art_sums[i].w && s->h == art_sums[i].h && n && n <= 2 * sizeof px, "picture %d: %dx%d", i, s->w, s->h);
+    CHECK(SH_ZOOM(s) >= 1 && SH_ZOOM(s) <= 3 && SH_PALETTE(s) + 16 <= SH_PALETTE_ENTRIES, "picture %d: zoom, palette", i);
+    if (n > 2 * sizeof px) continue;
+    memset(px, 0xAA, sizeof px);
+    sh_unpack(i, px);
+    uint32_t f = 2166136261u;
+    for (uint32_t k = 0; k < n; k++) f = (f ^ (k & 1 ? px[k >> 1] & 15u : px[k >> 1] >> 4)) * 16777619u;
+    CHECK(f == art_sums[i].sum, "picture %d unpacks wrong", i);
+    total += (n + 1) / 2;
+    if ((n + 1) / 2 > biggest) biggest = (n + 1) / 2;
+  }
+  /* the busiest screen, the shop: its dancer's biggest pose and the 23 thumbnails, in the 8 KB a frame has */
+  for (int k = 0; k < SH_SKINS; k++) {
+    const sh_sprite *m = &sh_sprites[sh_skin_mini[k]];
+    shop += ((uint32_t)m->w * m->h + 2) / 2;
+  }
+  CHECK(shop + biggest <= 8 * 1024, "the shop's pictures take %u bytes", shop + biggest);
+  printf("pictures: %d unpacked as tools/shrink.py packed them (%u bytes of pixels from %u packed)\n", SH_SPRITES,
+         total, SH_PIXEL_BYTES);
+}
 
 /* ---------------------------------------------------------------- the bot: a beam search over hold / let go */
 #define BEAM 600   /* tried with 96, then wider if that's not enough */
@@ -652,6 +683,7 @@ int main(int argc, char **argv) {
 #ifndef BOT_ONLY
   if (argc >= 3 && !strcmp(argv[1], "test")) {
     clock_t t0 = clock();
+    pictures_check();
     units();
     if (!load_replays(argv[2])) {
       printf("FAIL no %s/replays.bin: run the bot first\n", argv[2]);

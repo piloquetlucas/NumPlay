@@ -142,6 +142,8 @@ static void dim(unsigned k) { rect(0, top, W, BAND, BLACK, k); }
 /* ---------------------------------------------------------------- pictures */
 
 static inline unsigned nib(const uint8_t *p, unsigned i) { return i & 1 ? p[i >> 1] & 15 : p[i >> 1] >> 4; }
+/* a glyph's coverage (2 bits a pixel, art.h), as 0 to 15 */
+static inline unsigned cov(const uint8_t *p, unsigned i) { return (p[i >> 2] >> (2 * (i & 3)) & 3) * 5; }
 
 /* a white picture's coverage, in a colour */
 static void mask(const dn_mask *m, int x, int y, uint16_t c, unsigned k) {
@@ -157,6 +159,7 @@ static void mask(const dn_mask *m, int x, int y, uint16_t c, unsigned k) {
 /* a mask scaled by s (nearest), its top left at (x, y) */
 #if NP_SOFT_FLOAT
 static void mask_scaled(const dn_mask *m, float x, float y, float s, uint16_t c, unsigned k) {
+  s *= m->z;   /* (kept at 1 / z of its size) */
   int w = (int)(m->w * s + 0.5f), h = (int)(m->h * s + 0.5f);
   int iy0 = (int)floorf(y), y0 = iy0 < top ? top : iy0, y1 = iy0 + h > top + BAND ? top + BAND : iy0 + h;
   int32_t step = fx16(1 / s), ix = (int)floorf(x);
@@ -174,6 +177,7 @@ static void mask_scaled(const dn_mask *m, float x, float y, float s, uint16_t c,
 }
 #else
 static void mask_scaled(const dn_mask *m, float x, float y, float s, uint16_t c, unsigned k) {
+  s *= m->z;   /* (kept at 1 / z of its size) */
   int w = (int)(m->w * s + 0.5f), h = (int)(m->h * s + 0.5f);
   int iy0 = (int)floorf(y), y0 = iy0 < top ? top : iy0, y1 = iy0 + h > top + BAND ? top + BAND : iy0 + h;
   for (int j = y0; j < y1; j++) {
@@ -265,19 +269,22 @@ static void raw_scaled(const dn_raw *p, float x, float y, float w, float h, unsi
 }
 #endif
 
-/* a row of runs (art.h), source row sy, its left at screen x dx, on screen row y; k: opacity of 256 */
+/* a row of runs (art.h), row sy of the picture as drawn, its left at screen x dx, on screen row y; k: opacity of
+ * 256. A picture kept at 1 / z of its size: its row sy / z, each pixel z wide, cut at its width */
 static void rle_row(const dn_rle *p, int sy, int y, int dx, unsigned k) {
   if (sy < 0 || sy >= p->h || dx >= W || dx + p->w <= 0) return;
   uint16_t *row = band + (y - top) * W;
+  int z = p->z, end = dx + p->w < W ? dx + p->w : W;
+  if (z > 1) sy /= z;
   const uint8_t *q = p->data + p->rows[sy], *e = p->data + p->rows[sy + 1];
   int x = dx;
-  while (q < e && x < W) {
+  while (q < e && x < end) {
     unsigned t = *q++;
     if (t >= 128) {
-      int n = (int)t - 127;
+      int n = ((int)t - 127) * z;
       unsigned c = *q++;
       if (c && x + n > 0) {
-        int a = x < 0 ? 0 : x, b = x + n > W ? W : x + n;
+        int a = x < 0 ? 0 : x, b = x + n > end ? end : x + n;
         uint16_t col = p->pal[c];
         if (k >= 256) for (int i = a; i < b; i++) row[i] = col;
         else for (int i = a; i < b; i++) row[i] = mix(row[i], col, k);
@@ -285,37 +292,62 @@ static void rle_row(const dn_rle *p, int sy, int y, int dx, unsigned k) {
       x += n;
     } else {
       int n = (int)t + 1;
-      if (x + n > 0)
+      if (x + n * z > 0)
         for (int i = 0; i < n; i++) {
-          int xx = x + i;
-          if ((unsigned)xx >= W) continue;
           unsigned c = i & 1 ? q[i >> 1] & 15 : q[i >> 1] >> 4;
-          if (c) row[xx] = k >= 256 ? p->pal[c] : mix(row[xx], p->pal[c], k);
+          int a = x + i * z, b = a + z;
+          if (!c || b <= 0) continue;
+          if (a < 0) a = 0;
+          if (b > end) b = end;
+          uint16_t col = p->pal[c];
+          for (int xx = a; xx < b; xx++) row[xx] = k >= 256 ? col : mix(row[xx], col, k);
         }
       q += (n + 1) / 2;
-      x += n;
+      x += n * z;
     }
   }
 }
 
-/* a row of runs decoded to colour indices (for scaled pictures and the ground) */
+/* a row of runs decoded to colour indices, at the size drawn (for scaled pictures and the ground) */
 static uint8_t idx[1280];
 static void rle_decode(const dn_rle *p, int sy) {
+  int z = p->z;
+  if (z > 1) sy /= z;
   const uint8_t *q = p->data + p->rows[sy], *e = p->data + p->rows[sy + 1];
   int x = 0;
   while (q < e && x < p->w) {
     unsigned t = *q++;
     if (t >= 128) {
-      int n = (int)t - 127;
+      int n = ((int)t - 127) * z;
       unsigned c = *q++;
       for (int i = 0; i < n && x < p->w; i++) idx[x++] = (uint8_t)c;
     } else {
       int n = (int)t + 1;
-      for (int i = 0; i < n && x < p->w; i++) idx[x++] = (uint8_t)(i & 1 ? q[i >> 1] & 15 : q[i >> 1] >> 4);
+      for (int j = 0; j < n && x < p->w; j++) {
+        uint8_t c = (uint8_t)(j & 1 ? q[j >> 1] & 15 : q[j >> 1] >> 4);
+        for (int r = 0; r < z && x < p->w; r++) idx[x++] = c;
+      }
       q += (n + 1) / 2;
     }
   }
 }
+
+#ifdef HOST
+/* the tests: row sy of a picture of runs, as rle_decode() reads it (indices) and as rle_row() draws it at screen
+ * x dx (colours, `none` where it leaves the screen as it was) */
+void dn_test_row(const dn_rle *p, int sy, uint8_t *out) {
+  rle_decode(p, sy);
+  memcpy(out, idx, p->w);
+}
+void dn_test_draw(const dn_rle *p, int sy, int dx, uint16_t none, uint16_t *out) {
+  int t = top;
+  top = 0;
+  for (int i = 0; i < W; i++) band[i] = none;
+  rle_row(p, sy, 0, dx, 256);
+  memcpy(out, band, W * sizeof band[0]);
+  top = t;
+}
+#endif
 
 /* a picture of runs, its top left at (x, y), drawn at s times its size (nearest) */
 static void rle_scaled(const dn_rle *p, float x, float y, float s, unsigned k) {
@@ -434,7 +466,7 @@ static void text(const dn_font *f, int x, int y, const char *s, uint16_t c, unsi
         int yy = gy + j;
         if (yy < top || yy >= top + BAND) continue;
         for (int i = 0; i < g->w; i++) {
-          unsigned a = nib(f->px + g->off, (unsigned)(j * g->w + i));
+          unsigned a = cov(f->px + g->off, (unsigned)(j * g->w + i));
           if (a) blend(gx + i, yy, c, a * k / 15);
         }
       }
@@ -823,7 +855,7 @@ static void slide_popup(void) {
       for (int j = 0; j < g->h; j++)
         for (int i = 0; i < g->w; i++) {
           int xx = x + g->x + i, yy = f->base + 1 + g->y + j;
-          if (xx >= 0 && xx < slide_w && yy >= 0 && yy < slide_h) slide_buf[yy * slide_w + xx] = (uint8_t)nib(f->px + g->off, (unsigned)(j * g->w + i));
+          if (xx >= 0 && xx < slide_w && yy >= 0 && yy < slide_h) slide_buf[yy * slide_w + xx] = (uint8_t)cov(f->px + g->off, (unsigned)(j * g->w + i));
         }
       x += g->adv;
     }
