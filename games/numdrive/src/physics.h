@@ -10,6 +10,9 @@ void phys_step(void);
 void phys_start(void); /* after scripts' first frame: create bodies for physics objects */
 
 bool phys_raycast(vec3 from, vec3 to, vec3 *hit, int *obj);
+/* Many raycasts in a row (a frame's steps, the shadows) find the objects they may hit quicker with room lent
+ * for it: phys_ray_cache(buf, size) before them (about 3.5 KB), phys_ray_cache(0, 0) before it is used again. */
+void phys_ray_cache(void *buf, unsigned size);
 bool phys_raycast_ex(vec3 from, vec3 to, vec3 *hit, int *obj, int ignore);
 void phys_get_velocity(int o, vec3 *vel, vec3 *spin);
 void phys_set_velocity(int o, const vec3 *vel, const vec3 *spin);

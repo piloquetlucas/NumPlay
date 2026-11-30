@@ -103,7 +103,10 @@ typedef struct {
   float accl[3]; /* accumulated lock impulses, or a range's at its lower limit */
   float acch[3]; /* a range's at its upper limit */
   uint8_t pass;  /* bit k: dof k would pass its lower limit this step, bit k + 3: its upper */
+  uint8_t live;  /* (joint_live, for the step) */
+  uint8_t lock;  /* bit k: dof k is locked (lo == hi) */
 } JointTmp;
+_Static_assert(sizeof(JointTmp) == 7 * sizeof(float), "(the step's scratch space as it was)");
 typedef struct {
   float acc[3], accm[3];          /* accumulated spring and motor impulses */
   float spt[3], splo[3], sphi[3]; /* spring row target velocity and impulse range */
@@ -112,7 +115,9 @@ typedef struct {
 /* per level pools (arena) */
 static Body *bodies;
 static int nbodies, body_cap;
-static int nelems;
+#ifdef HOST
+static int nelems; /* (statistics) */
+#endif
 static Contact *con; /* scratch space, valid during a step */
 static int ncon, con_cap;
 static Warm *warm;
@@ -293,34 +298,228 @@ static bool ray_shape(const Shape *s, vec3 o, vec3 d, float *best) {
   return hit;
 }
 
+/* a raycast's segment, and what the test of each object takes from it */
+typedef struct {
+  vec3 from, to, seg, smin, smax;
+  float sl, isl;
+} Ray;
+
+/* the ray against an object that collides (and is not the one ignored): true when it hits it nearer than *best,
+   now its distance along the segment */
+static inline bool ray_obj(const Ray *r, const Obj *ob, float *best) {
+  /* far from the segment's box: the sphere below misses too */
+  float reach = obj_reach(ob) + 0.04f;
+  vec3 smin = r->smin, smax = r->smax;
+  if (reach > 0.04f && r->sl < 1e30f && (ob->pos.x < smin.x - reach || ob->pos.x > smax.x + reach || ob->pos.y < smin.y - reach ||
+                           ob->pos.y > smax.y + reach || ob->pos.z < smin.z - reach || ob->pos.z > smax.z + reach))
+    return false;
+  /* quick reject: the segment misses the sphere around the object's bounds */
+  const Shape *sh = ob->shape;
+  vec3 lo = vsub(sh->bmin, sh->origin), hi = vsub(sh->bmax, sh->origin);
+  vec3 ext = v3(fmaxf(-lo.x, hi.x), fmaxf(-lo.y, hi.y), fmaxf(-lo.z, hi.z));
+  vec3 rel = vsub(ob->pos, r->from);
+  float u = clampf(vdot(rel, r->seg) * r->isl, 0, 1);
+  vec3 dd = vsub(rel, vscale(r->seg, u));
+  if (vdot(dd, dd) > vdot(ext, ext) * 1.0001f + 1e-4f) return false;
+  vec3 o = obj_local(ob, r->from), t = obj_local(ob, r->to);
+  float b = *best;
+  if (ray_shape(ob->shape, o, vsub(t, o), &b) && b < *best) {
+    *best = b;
+    return true;
+  }
+  return false;
+}
+
+/* Raycasts come many at a time (a step's scripts cast up to 150, the shadows 32) while nothing moves: the objects
+ * they may hit are then found once, kept in room lent for it (phys_ray_cache: the strip the frame is drawn into,
+ * free until then), each with how far it reaches (rounded up), in four groups by that reach, each sorted along
+ * x. A ray then tests only those within their reach of its segment's box, and those ray_obj does not pass over
+ * by position alone (a rotation not of unit length, a very large reach), in the order of the objects, as
+ * before: the nearest hit is the same, and the same object of two hit as near. Once objects move (a step, a
+ * script moving one that collides) their positions are read again and sorted from where they were; a new object
+ * has them all found again. Destroyed objects are passed over as before. */
+#define RAY_OBJS 512    /* (more objects: no sorting) */
+#define RAY_GROUPS 4
+struct RayCache {
+  int16_t nobj;    /* objects when found */
+  int8_t state;    /* 0: to find, 1: to read again (objects moved), 2: ready */
+  int8_t ok;       /* (0: too many objects) */
+  int16_t cap;
+  int16_t end[RAY_GROUPS]; /* where each group ends */
+  float rs[RAY_GROUPS];    /* the largest reach in each group, rounded up */
+  uint32_t big[RAY_OBJS / 32]; /* the others */
+  float *x, *y, *z; /* positions, sorted along x in each group */
+  int16_t *i;      /* their objects */
+  uint8_t *r;      /* their reach, rounded up: in 1/32 (in units in the last group) */
+};
+static struct RayCache *rcache;
+
+void phys_ray_cache(void *buf, unsigned size) {
+  struct RayCache *c = buf;
+  rcache = 0;
+  if (!buf || size < sizeof *c + 64) return;
+  int cap = (int)((size - sizeof *c) / (3 * sizeof(float) + sizeof(int16_t) + 1));
+  c->state = 0;
+  c->cap = (int16_t)(cap < RAY_OBJS ? cap : RAY_OBJS);
+  c->x = (float *)(c + 1);
+  c->y = c->x + cap;
+  c->z = c->y + cap;
+  c->i = (int16_t *)(c->z + cap);
+  c->r = (uint8_t *)(c->i + cap);
+  rcache = c;
+}
+
+static inline void ray_cache_stale(void) {
+  if (rcache && rcache->state > 1) rcache->state = 1;
+}
+
+/* how far beyond its position the object reaches as ray_obj passes over it, at least: its own reach and a
+   margin, whatever the rounding (0: ray_obj might not pass over it by position, or it reaches very far), and
+   its group */
+static float ray_far(const Obj *o, int *g) {
+  float qq = o->rot.x * o->rot.x + o->rot.y * o->rot.y + o->rot.z * o->rot.z + o->rot.w * o->rot.w;
+  if (!(qq > 0.9991f && qq < 1.0009f) || !(o->shape->reach >= 0) || !(o->pos.x == o->pos.x)) return 0;
+  float r = (o->shape->reach * 1.01f + 0.05f) * 1.001f + 0.001f;
+  *g = r <= 1.25f ? 0 : r <= 3 ? 1 : r <= 7.9f ? 2 : 3;
+  return r <= 250 ? r : 0;
+}
+
+/* (its reach, rounded up, as kept) */
+static inline int ray_far8(float r, int g) { return (int)(g < 3 ? r * 32 : r) + 1; }
+
+/* (Shell sort of each group along x; from where they were, only its last pass: they have moved little) */
+static void ray_cache_sort(struct RayCache *c, bool full) {
+  static const uint8_t gaps[] = {57, 23, 10, 4, 1};
+  for (int g = 0; g < RAY_GROUPS; g++)
+    for (int gi = full ? 0 : 4; gi < 5; gi++) {
+      int d = gaps[gi], lo = g ? c->end[g - 1] : 0;
+      for (int a = lo + d; a < c->end[g]; a++) {
+        float x = c->x[a];
+        if (!(c->x[a - d] > x)) continue;
+        float y = c->y[a], z = c->z[a];
+        int16_t i = c->i[a];
+        uint8_t r = c->r[a];
+        int b = a;
+        for (; b - d >= lo && c->x[b - d] > x; b -= d)
+          c->x[b] = c->x[b - d], c->y[b] = c->y[b - d], c->z[b] = c->z[b - d], c->i[b] = c->i[b - d], c->r[b] = c->r[b - d];
+        c->x[b] = x, c->y[b] = y, c->z[b] = z, c->i[b] = i, c->r[b] = r;
+      }
+    }
+}
+
+static void ray_cache_find(struct RayCache *c) {
+  c->nobj = (int16_t)nobj;
+  c->state = 2;
+  c->ok = 0;
+  if (nobj > RAY_OBJS) return;
+  memset(c->big, 0, sizeof c->big);
+  int cnt[RAY_GROUPS] = {0}, rs[RAY_GROUPS] = {0}, n = 0;
+  for (int k = 0; k < nobj; k++) {
+    const Obj *o = &objs[k];
+    if ((o->flags & (OF_COLLIDE | OF_DEAD)) != OF_COLLIDE) continue;
+    int g;
+    if (ray_far(o, &g) > 0 && n < c->cap) n++, cnt[g]++;
+    else c->big[k >> 5] |= 1u << (k & 31);
+  }
+  int at[RAY_GROUPS];
+  for (int g = 0, e = 0; g < RAY_GROUPS; g++) at[g] = e, e += cnt[g], c->end[g] = (int16_t)e;
+  for (int k = 0; k < nobj; k++) {
+    const Obj *o = &objs[k];
+    if ((o->flags & (OF_COLLIDE | OF_DEAD)) != OF_COLLIDE || (c->big[k >> 5] >> (k & 31) & 1)) continue;
+    int g;
+    float rf = ray_far(o, &g);
+    int p = at[g]++, r = ray_far8(rf, g);
+    c->x[p] = o->pos.x;
+    c->y[p] = o->pos.y;
+    c->z[p] = o->pos.z;
+    c->i[p] = (int16_t)k;
+    c->r[p] = (uint8_t)r;
+    if (r > rs[g]) rs[g] = r;
+  }
+  for (int g = 0; g < RAY_GROUPS; g++) c->rs[g] = g < 3 ? rs[g] / 32.0f : rs[g];
+  ray_cache_sort(c, true);
+  c->ok = 1;
+}
+
+/* the objects moved: where they are now (all found again if one changed group) */
+static void ray_cache_read(struct RayCache *c) {
+  if (!c->ok) {
+    ray_cache_find(c);
+    return;
+  }
+  for (int g = 0, a = 0; g < RAY_GROUPS; g++) {
+    int rs = 0;
+    for (; a < c->end[g]; a++) {
+      const Obj *o = &objs[c->i[a]];
+      int g2;
+      float rf = ray_far(o, &g2);
+      if (!(rf > 0) || g2 != g) {
+        ray_cache_find(c);
+        return;
+      }
+      int r = ray_far8(rf, g);
+      c->x[a] = o->pos.x;
+      c->y[a] = o->pos.y;
+      c->z[a] = o->pos.z;
+      c->r[a] = (uint8_t)r;
+      if (r > rs) rs = r;
+    }
+    c->rs[g] = g < 3 ? rs / 32.0f : rs;
+  }
+  ray_cache_sort(c, false);
+  c->state = 2;
+}
+
 bool phys_raycast_ex(vec3 from, vec3 to, vec3 *hit, int *obj, int ignore) {
   float best = 1.0f;
   int bo = -1;
-  vec3 seg = vsub(to, from);
-  float sl = vdot(seg, seg), isl = sl > 1e-12f ? 1.0f / sl : 0;
-  vec3 smin = v3(fminf(from.x, to.x), fminf(from.y, to.y), fminf(from.z, to.z));
-  vec3 smax = v3(fmaxf(from.x, to.x), fmaxf(from.y, to.y), fmaxf(from.z, to.z));
-  for (int i = 0; i < nobj; i++) {
-    Obj *ob = &objs[i];
-    if (!(ob->flags & OF_COLLIDE) || (ob->flags & OF_DEAD) || i == ignore) continue;
-    /* far from the segment's box: the sphere below misses too */
-    float reach = obj_reach(ob) + 0.04f;
-    if (reach > 0.04f && sl < 1e30f && (ob->pos.x < smin.x - reach || ob->pos.x > smax.x + reach || ob->pos.y < smin.y - reach ||
-                          ob->pos.y > smax.y + reach || ob->pos.z < smin.z - reach || ob->pos.z > smax.z + reach))
-      continue;
-    /* quick reject: the segment misses the sphere around the object's bounds */
-    const Shape *sh = ob->shape;
-    vec3 lo = vsub(sh->bmin, sh->origin), hi = vsub(sh->bmax, sh->origin);
-    vec3 ext = v3(fmaxf(-lo.x, hi.x), fmaxf(-lo.y, hi.y), fmaxf(-lo.z, hi.z));
-    vec3 rel = vsub(ob->pos, from);
-    float u = clampf(vdot(rel, seg) * isl, 0, 1);
-    vec3 dd = vsub(rel, vscale(seg, u));
-    if (vdot(dd, dd) > vdot(ext, ext) * 1.0001f + 1e-4f) continue;
-    vec3 o = obj_local(ob, from), t = obj_local(ob, to);
-    float b = best;
-    if (ray_shape(ob->shape, o, vsub(t, o), &b) && b < best) {
-      best = b;
-      bo = i;
+  Ray r;
+  r.from = from;
+  r.to = to;
+  r.seg = vsub(to, from);
+  r.sl = vdot(r.seg, r.seg), r.isl = r.sl > 1e-12f ? 1.0f / r.sl : 0;
+  r.smin = v3(fminf(from.x, to.x), fminf(from.y, to.y), fminf(from.z, to.z));
+  r.smax = v3(fmaxf(from.x, to.x), fmaxf(from.y, to.y), fmaxf(from.z, to.z));
+  struct RayCache *c = rcache;
+  if (c && (c->state == 0 || c->nobj != nobj)) ray_cache_find(c);
+  else if (c && c->state == 1) ray_cache_read(c);
+  if (c && c->ok && r.sl < 1e30f) {
+    /* the sorted objects within their reach of the segment's box (ray_obj passes over the others; rays from a
+       NaN take them all), and the others: tested in order */
+    uint32_t m[RAY_OBJS / 32];
+    int nw = (nobj + 31) >> 5;
+    memcpy(m, c->big, nw * sizeof m[0]);
+    for (int g = 0; g < RAY_GROUPS; g++) {
+      float lo = r.smin.x - c->rs[g], hi = r.smax.x + c->rs[g];
+      int a = g ? c->end[g - 1] : 0, b = c->end[g];
+      while (a < b) {
+        int k = (a + b) >> 1;
+        if (c->x[k] < lo) a = k + 1;
+        else b = k;
+      }
+      float unit = g < 3 ? 1 / 32.0f : 1;
+      for (; a < c->end[g] && !(c->x[a] > hi); a++) {
+        float x = c->x[a], y = c->y[a], z = c->z[a], e = c->r[a] * unit;
+        if (x < r.smin.x - e || x > r.smax.x + e || y < r.smin.y - e || y > r.smax.y + e || z < r.smin.z - e || z > r.smax.z + e)
+          continue;
+        m[c->i[a] >> 5] |= 1u << (c->i[a] & 31);
+      }
+    }
+    for (int w = 0; w < nw; w++)
+      for (uint32_t bits = m[w]; bits; bits &= bits - 1) {
+        int i = w * 32 + __builtin_ctz(bits);
+        const Obj *ob = &objs[i];
+        if ((ob->flags & (OF_COLLIDE | OF_DEAD)) != OF_COLLIDE || i == ignore) continue;
+        if (ray_obj(&r, ob, &best)) bo = i;
+      }
+  } else {
+    for (Obj *ob = objs, *end = objs + nobj;; ob++) {
+      /* (most objects cannot be hit: passed over in a loop of their own) */
+      while (ob < end && (ob->flags & (OF_COLLIDE | OF_DEAD)) != OF_COLLIDE) ob++;
+      if (ob >= end) break;
+      int i = (int)(ob - objs);
+      if (i == ignore) continue;
+      if (ray_obj(&r, ob, &best)) bo = i;
     }
   }
   if (bo < 0) return false;
@@ -444,7 +643,9 @@ static bool build_elems(Body *b) {
   arena_release(mark);
   b->el = arena_alloc(sizeof(Elem) * (n ? n : 1)); /* keep only the merged elements (where they are) */
   b->nel = (uint8_t)n;
+#ifdef HOST
   nelems += b->nel;
+#endif
   b->bound = 0;
   for (int i = 0; i < b->nel; i++) {
     Elem *e = &b->el[i];
@@ -573,7 +774,10 @@ void phys_reset(void) {
   nbodies = body_cap = 0;
   warm = 0;
   nwarm = warm_cap = 0;
+#ifdef HOST
   nelems = 0;
+#endif
+  if (rcache) rcache->state = 0;
   njoints = joint_cap = 0;
   ncon = 0;
   nevents = 0;
@@ -698,6 +902,8 @@ void phys_set_bounce(int o, float v) {
 void phys_set_gravity(vec3 g) { phys_gravity = g; }
 
 void phys_moved(int o) {
+  /* (a script moved it: raycasts find the objects they may hit again, if it is one) */
+  if (o >= 0 && o < nobj && (objs[o].flags & (OF_COLLIDE | OF_DEAD)) == OF_COLLIDE) ray_cache_stale();
   Body *b = body(o);
   if (!b) return;
   float m02 = b->m02, m12 = b->m12, m20 = b->m20, m21 = b->m21, z0 = b->z;
@@ -717,6 +923,7 @@ void phys_moved(int o) {
         m->zmark = 1;
         m->z += dz;
         sync_obj(m);
+        ray_cache_stale();
         body_zrange(m);
         more = true;
       }
@@ -1278,12 +1485,47 @@ static void collide_static(Body *bd, const WElem *we, int so) {
   (void)bd;
 }
 
-static bool joined(int a, int b) {
+/* Each body's joints, worked out once a step for gen_contacts: jl[jstart[i]] .. jl[jstart[i + 1] - 1] are the
+ * other bodies its joints hold it to, and -1 - s for a static base object s. */
+typedef struct {
+  int16_t *jstart, *jl;
+} JointLists;
+
+static void joint_lists(JointLists *L) {
+  int16_t *st = L->jstart, *jl = L->jl;
+  for (int i = 0; i <= nbodies; i++) st[i] = 0;
+  for (int k = 0; k < njoints; k++) {
+    const Joint *j = &joints[k];
+    if (j->b < 0 || (j->a < 0 && j->sobj < 0)) continue;
+    st[j->b + 1]++;
+    if (j->a >= 0) st[j->a + 1]++;
+  }
+  for (int i = 0; i < nbodies; i++) st[i + 1] += st[i];
+  for (int k = 0; k < njoints; k++) {
+    const Joint *j = &joints[k];
+    if (j->b < 0) continue;
+    if (j->a >= 0) {
+      jl[st[j->a]++] = j->b;
+      jl[st[j->b]++] = j->a;
+    } else if (j->sobj >= 0) {
+      jl[st[j->b]++] = (int16_t)(-1 - j->sobj);
+    }
+  }
+  /* (filling moved each start to the next body's) */
+  for (int i = nbodies; i > 0; i--) st[i] = st[i - 1];
+  st[0] = 0;
+}
+
+static bool joint_listed(const JointLists *L, int bi, int other) {
+  for (int k = L->jstart[bi]; k < L->jstart[bi + 1]; k++)
+    if (L->jl[k] == other) return true;
+  return false;
+}
+
+static bool joined(const JointLists *L, int a, int b) {
   /* parts welded into one assembly behave as one body: they never push each other apart */
   if (bodies[a].wgrp == bodies[b].wgrp) return true;
-  for (int j = 0; j < njoints; j++)
-    if ((joints[j].a == a && joints[j].b == b) || (joints[j].a == b && joints[j].b == a)) return true;
-  return false;
+  return joint_listed(L, a, b);
 }
 
 static int wroot(int i) {
@@ -1303,11 +1545,7 @@ static void weld_groups(void) {
 }
 
 /* like Bullet, a body does not collide with the static object its constraint is attached to */
-static bool joined_static(int bi, int s) {
-  for (int j = 0; j < njoints; j++)
-    if (joints[j].a < 0 && joints[j].sobj == s && joints[j].b == bi) return true;
-  return false;
-}
+static bool joined_static(const JointLists *L, int bi, int s) { return joint_listed(L, bi, -1 - s); }
 
 static float mix_friction(float a, float b) {
   float f = a * b; /* Bullet's combined friction */
@@ -1317,11 +1555,17 @@ static float mix_friction(float a, float b) {
   return f > 10 ? 10 : f;
 }
 
-/* is the world point inside a box collider of a static object other than skip? */
-static bool static_solid_at(vec3 w, int skip) {
-  for (int s = 0; s < nobj; s++) {
+/* the objects gen_contacts meets as static ones */
+static inline bool static_collider(const Obj *o) {
+  return (o->flags & (OF_DYNAMIC | OF_DEAD | OF_TEMPLATE | OF_COLLIDE | OF_VISIBLE)) == (OF_COLLIDE | OF_VISIBLE);
+}
+
+/* is the world point inside a box collider of a static object other than skip? (sl: the static colliders) */
+static bool static_solid_at(vec3 w, int skip, const int16_t *sl, int nsl) {
+  for (int si = 0; si < nsl; si++) {
+    int s = sl[si];
     const Obj *os = &objs[s];
-    if (s == skip || (os->flags & (OF_DYNAMIC | OF_DEAD | OF_TEMPLATE | OF_COLLIDE | OF_VISIBLE)) != (OF_COLLIDE | OF_VISIBLE)) continue;
+    if (s == skip) continue;
     float reach = obj_reach(os);
     if (reach > 0 && (fabsf(w.x - os->pos.x) > reach || fabsf(w.y - os->pos.y) > reach || fabsf(w.z - os->pos.z) > reach)) continue;
     const Shape *sh = os->shape;
@@ -1437,22 +1681,67 @@ static bool elems_meet3d(const Body *A, const Elem *ea, const Body *B, const Ele
   return true;
 }
 
+/* (Shell sort of the bodies' x, and where they are in the list) */
+static void body_sort(float *x, int16_t *i, int n) {
+  static const uint8_t gaps[] = {57, 23, 10, 4, 1};
+  for (int g = 0; g < 5; g++) {
+    int d = gaps[g];
+    for (int a = d; a < n; a++) {
+      float v = x[a];
+      int16_t k = i[a];
+      int b = a;
+      for (; b >= d && x[b - d] > v; b -= d) x[b] = x[b - d], i[b] = i[b - d];
+      x[b] = v, i[b] = k;
+    }
+  }
+}
+
 /* (not inlined: its element arrays leave the stack before the joint frames go on it) */
 __attribute__((noinline)) static void gen_contacts(void) {
   ncon = 0;
   weld_groups();
-  for (int i = 0; i < nbodies; i++) {
+  /* the static colliders and the bodies that collide, in order, and each body's joints: nothing changes them
+     while contacts are made */
+  int16_t sl[nobj > 0 ? nobj : 1], bl[nbodies > 0 ? nbodies : 1];
+  int nsl = 0, nbl = 0;
+  for (int s = 0; s < nobj; s++)
+    if (static_collider(&objs[s])) sl[nsl++] = (int16_t)s;
+  for (int i = 0; i < nbodies; i++)
+    if (bodies[i].obj >= 0 && (objs[bodies[i].obj].flags & (OF_COLLIDE | OF_VISIBLE)) == (OF_COLLIDE | OF_VISIBLE)) bl[nbl++] = (int16_t)i;
+  int16_t jstart[nbodies + 1], jl[2 * njoints + 1];
+  JointLists L = {jstart, jl};
+  joint_lists(&L);
+  /* the small bodies sorted along x, to find those close to each one: sx[k] at bl[si[k]] (the larger ones are
+     always looked at) */
+  int nw = (nbl + 31) >> 5, ns = 0;
+  float sx[nbl > 0 ? nbl : 1], maxb = 0;
+  int16_t si[nbl > 0 ? nbl : 1];
+  uint32_t near[nw + 1], large[nw + 1];
+  bool sweep = nbl > 8;
+  memset(large, 0, sizeof large);
+  for (int k = 0; k < nbl && sweep; k++) {
+    const Body *b = &bodies[bl[k]];
+    sweep = fabsf(b->x) < 1e4f && b->bound >= 0 && b->bound < 1e4f; /* (where rounding stays well within the margin) */
+    if (b->bound > 1.0f) {
+      large[k >> 5] |= 1u << (k & 31);
+      continue;
+    }
+    if (b->bound > maxb) maxb = b->bound;
+    sx[ns] = b->x, si[ns++] = (int16_t)k;
+  }
+  if (sweep) body_sort(sx, si, ns);
+  for (int ii = 0; ii < nbl; ii++) {
+    int i = bl[ii];
     Body *A = &bodies[i];
-    if (A->obj < 0 || (objs[A->obj].flags & (OF_COLLIDE | OF_VISIBLE)) != (OF_COLLIDE | OF_VISIBLE)) continue;
     Obj *oa = &objs[A->obj];
     int first = ncon;
-    WElem wa[MAX_ELEMS];
     int na = A->nel < MAX_ELEMS ? A->nel : MAX_ELEMS;
+    WElem wa[na > 0 ? na : 1];
     for (int e = 0; e < na; e++) elem_world(A, &A->el[e], &wa[e]);
     /* static objects */
-    for (int s = 0; s < nobj; s++) {
+    for (int si = 0; si < nsl; si++) {
+      int s = sl[si];
       Obj *os = &objs[s];
-      if ((os->flags & (OF_DYNAMIC | OF_DEAD | OF_TEMPLATE | OF_COLLIDE | OF_VISIBLE)) != (OF_COLLIDE | OF_VISIBLE)) continue;
       /* far away, found before turning anything */
       float reach = obj_reach(os);
       if (reach > 0 && (fabsf(os->pos.x - A->x) > reach + A->bound || fabsf(os->pos.y - A->y) > reach + A->bound)) continue;
@@ -1464,7 +1753,7 @@ __attribute__((noinline)) static void gen_contacts(void) {
       if (fabsf(c.x - A->x) > r + A->bound || fabsf(c.y - A->y) > r + A->bound) continue;
       float zc = c.z, hz = fabsf(qrot(os->rot, v3(0, 0, 1)).z) * h.z + 1;
       if (A->zmax < zc - hz || A->zmin > zc + hz) continue;
-      if (joined_static(i, s)) continue;
+      if (joined_static(&L, i, s)) continue;
       cur_a = i;
       cur_b = -1;
       cur_sobj = s;
@@ -1476,7 +1765,7 @@ __attribute__((noinline)) static void gen_contacts(void) {
     /* faces buried in another static object (overlapping track pieces) are internal too */
     for (int c = first; c < ncon; c++) {
       float zc = (A->zmin + A->zmax) * 0.5f;
-      if (!static_solid_at(v3(con[c].px + con[c].nx * 0.02f, con[c].py + con[c].ny * 0.02f, zc), con[c].sobj)) continue;
+      if (!static_solid_at(v3(con[c].px + con[c].nx * 0.02f, con[c].py + con[c].ny * 0.02f, zc), con[c].sobj, sl, nsl)) continue;
       con[c] = con[ncon - 1];
       ncon--;
       c--;
@@ -1503,22 +1792,40 @@ __attribute__((noinline)) static void gen_contacts(void) {
         }
       }
     }
-    /* other bodies */
-    for (int j = i + 1; j < nbodies; j++) {
+    /* other bodies (in order: those far away along x passed over, from the sorted ones) */
+    if (sweep) {
+      float r = (A->bound + maxb) * 1.01f + 0.01f, lo = A->x - r, hi = A->x + r;
+      int a = 0, b = ns;
+      while (a < b) {
+        int k = (a + b) >> 1;
+        if (sx[k] < lo) a = k + 1;
+        else b = k;
+      }
+      memcpy(near, large, nw * sizeof near[0]);
+      for (; a < ns && sx[a] <= hi; a++) near[si[a] >> 5] |= 1u << (si[a] & 31);
+    }
+    for (int jj = ii + 1; jj < nbl; jj++) {
+      if (sweep) {
+        /* (the next close one) */
+        uint32_t w = near[jj >> 5] >> (jj & 31);
+        while (!w && (jj | 31) + 1 < nbl) jj = (jj | 31) + 1, w = near[jj >> 5];
+        if (!w) break;
+        jj += __builtin_ctz(w);
+      }
+      int j = bl[jj];
       Body *B = &bodies[j];
-      if (B->obj < 0 || (objs[B->obj].flags & (OF_COLLIDE | OF_VISIBLE)) != (OF_COLLIDE | OF_VISIBLE)) continue;
       float dx = B->x - A->x, dy = B->y - A->y, rr = A->bound + B->bound;
       if (dx * dx + dy * dy > rr * rr) continue;
       if (A->zmax <= B->zmin || B->zmax <= A->zmin) continue;
-      if (joined(i, j)) continue;
+      if (joined(&L, i, j)) continue;
       Obj *ob = &objs[B->obj];
       cur_a = i;
       cur_b = j;
       cur_sobj = -1;
       cur_mu = mix_friction(obj_friction(oa), obj_friction(ob));
       cur_rest = obj_bounce(oa) * obj_bounce(ob);
-      WElem wb[MAX_ELEMS];
       int nb = B->nel < MAX_ELEMS ? B->nel : MAX_ELEMS;
+      WElem wb[nb > 0 ? nb : 1];
       for (int e = 0; e < nb; e++) elem_world(B, &B->el[e], &wb[e]);
       bool zf = A->lockz || B->lockz, t3 = zf || tilted(A) || tilted(B);
       for (int e = 0; e < na; e++)
@@ -1885,7 +2192,7 @@ static void solve_joints(bool first) {
     JointExt *x = j->ext;
     JointExtTmp *t = x ? et++ : 0;
     JointTmp *jt = &jtmp[ji];
-    if (!joint_live(j)) continue;
+    if (!jt->live) continue;
     Body *A = j->a >= 0 ? &bodies[j->a] : 0, *B = &bodies[j->b];
     const JointFrame *fr = joint_frame_get(ji);
     float rax = fr->rax, ray = fr->ray, rbx = fr->rbx, rby = fr->rby, cx = fr->cx, cy = fr->cy;
@@ -2007,12 +2314,13 @@ static void solve_joints(bool first) {
 static void solve_split_joints(void) {
   for (int ji = 0; ji < njoints; ji++) {
     Joint *j = &joints[ji];
-    if (!joint_live(j)) continue;
+    if (!jtmp[ji].live) continue;
     Body *A = j->a >= 0 ? &bodies[j->a] : 0, *B = &bodies[j->b];
     const JointFrame *fr = joint_frame_get(ji);
     float rax = fr->rax, ray = fr->ray, rbx = fr->rbx, rby = fr->rby, cx = fr->cx, cy = fr->cy;
+    int lock = jtmp[ji].lock;
     for (int k = 0; k < 3; k++) {
-      if (j->lo[k] != j->hi[k]) continue;
+      if (!(lock >> k & 1)) continue;
       if (k < 2) {
         float nx = k == 0 ? cx : -cy, ny = k == 0 ? cy : cx;
         float m = fr->m[k];
@@ -2030,6 +2338,43 @@ static void solve_split_joints(void) {
         B->pw += d * B->invi * B->lockr;
       }
     }
+  }
+}
+
+/* the step's collision events: each pair of objects in touch, with its strongest contact, in the order they
+   are first met (found through a small table) */
+__attribute__((noinline)) static void make_events(void) {
+  int8_t slot[2 * MAX_EVENTS];
+  memset(slot, -1, sizeof slot);
+  nevents = 0;
+  for (int i = 0; i < ncon; i++) {
+    Contact *c = &con[i];
+    int oa = bodies[c->a].obj, ob = c->b >= 0 ? bodies[c->b].obj : c->sobj;
+    unsigned h = ((unsigned)oa * 7u + (unsigned)ob * 61u) % (2 * MAX_EVENTS);
+    int k;
+    while ((k = slot[h]) >= 0 && !(events[k].a == oa && events[k].b == ob)) h = (h + 1) % (2 * MAX_EVENTS);
+    if (k < 0) {
+      if (nevents >= MAX_EVENTS) continue;
+      k = nevents++;
+      slot[h] = (int8_t)k;
+      events[k].a = oa;
+      events[k].b = ob;
+      events[k].imp = 0;
+    }
+    if (c->jn >= events[k].imp) {
+      events[k].imp = c->jn;
+      events[k].nx = c->nx;
+      events[k].ny = c->ny;
+    }
+  }
+}
+
+/* what the joints' solving checks over and over, once a step */
+__attribute__((noinline)) static void joint_prep(void) {
+  for (int ji = 0; ji < njoints; ji++) {
+    const Joint *j = &joints[ji];
+    jtmp[ji].live = joint_live(j);
+    jtmp[ji].lock = (j->lo[0] == j->hi[0]) | (j->lo[1] == j->hi[1]) << 1 | (j->lo[2] == j->hi[2]) << 2;
   }
 }
 
@@ -2060,6 +2405,7 @@ void phys_step(void) {
   jtmp = (JointTmp *)top;
   etmp = (JointExtTmp *)(top + njoints * sizeof(JointTmp));
   con = (Contact *)(top + jbytes);
+  if (jok) joint_prep();
   avail -= jbytes;
   con_cap = (int)(avail / sizeof(Contact));
   if (con_cap > MAX_CONTACTS) con_cap = MAX_CONTACTS;
@@ -2105,27 +2451,7 @@ void phys_step(void) {
     if (jok) solve_split_joints();
   }
   jfr = 0;
-  /* events */
-  nevents = 0;
-  for (int i = 0; i < ncon; i++) {
-    Contact *c = &con[i];
-    int oa = bodies[c->a].obj, ob = c->b >= 0 ? bodies[c->b].obj : c->sobj;
-    int k;
-    for (k = 0; k < nevents; k++)
-      if (events[k].a == oa && events[k].b == ob) break;
-    if (k == nevents) {
-      if (nevents >= MAX_EVENTS) continue;
-      events[k].a = oa;
-      events[k].b = ob;
-      events[k].imp = 0;
-      nevents++;
-    }
-    if (c->jn >= events[k].imp) {
-      events[k].imp = c->jn;
-      events[k].nx = c->nx;
-      events[k].ny = c->ny;
-    }
-  }
+  make_events();
   /* integrate */
   for (int i = 0; i < nbodies; i++) {
     Body *b = &bodies[i];
@@ -2141,6 +2467,7 @@ void phys_step(void) {
     body_zrange(b);
     sync_obj(b);
   }
+  ray_cache_stale();
 }
 
 bool phys_collision(int o, int *other, float *impulse, vec3 *normal) {

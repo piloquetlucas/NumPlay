@@ -711,7 +711,7 @@ static void shadow_rows(const Obj *o, float g, vec3 d, int16_t *y0, int16_t *y1)
   *y1 = (int16_t)(mx < -1000 ? -1000 : mx > 1000 ? 1000 : mx + 2);
 }
 
-static void find_casters(void) {
+static void find_casters_with(void) {
   ncasters = 0;
   vec3 d = vscale(light_to, -1);
   if (d.y > -0.05f) return;
@@ -752,6 +752,11 @@ static void find_casters(void) {
       shadow_rows(o, hit.y, d, &casters[ncasters].y0, &casters[ncasters].y1);
       ncasters++;
     }
+}
+
+static void find_casters(void) {
+  find_casters_with();
+  phys_ray_cache(0, 0); /* (the strip lent to the rays, see main.c, is drawn into next) */
 }
 
 /* mark pixels of the parallelogram whose stored depth matches the plane */

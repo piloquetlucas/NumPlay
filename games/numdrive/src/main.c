@@ -192,6 +192,9 @@ int main(int argc, char **argv) {
       uint8_t b = ((k & (KEY(K_LEFT) | KEY(K_FOUR))) ? 1 : 0) | ((k & (KEY(K_RIGHT) | KEY(K_SIX))) ? 2 : 0);
       bool ending = false;
       uint32_t t0 = plat_millis();
+      /* the strip is free until the frame is drawn: the objects rays may hit are kept there (physics.c) for the
+         steps' scripts and the shadows (find_casters, which then takes it back) */
+      phys_ray_cache(strip, sizeof strip);
       for (int s = 0; s < steps && !ending; s++) {
         sim_step(win_timer >= 0 || lose_timer >= 0 ? 0 : b);
         hud_tick(b);
@@ -205,6 +208,7 @@ int main(int argc, char **argv) {
       int t = win_timer >= 0 ? win_timer : lose_timer;
       shot_t = t > 0 && t <= SHOT_FRAMES ? t : 0;
       if (ending) {
+        phys_ray_cache(0, 0);
         kind = win_timer == 0 ? CARD_WIN : CARD_LOSE;
         if (kind == CARD_WIN && !lvl_done(cur)) {
           lvl_set_done(cur);
@@ -224,6 +228,7 @@ int main(int argc, char **argv) {
       if (!norender)
 #endif
         render_frame(hud_post);
+      phys_ray_cache(0, 0);
       uint32_t t2 = plat_millis();
       perf_draw_ms += t2 - t1;
       perf_frames++;
@@ -270,8 +275,11 @@ int main(int argc, char **argv) {
         }
         continue;
       }
-      if (kind != CARD_PAUSE)
+      if (kind != CARD_PAUSE) {
+        phys_ray_cache(strip, sizeof strip); /* (as when playing: the card is drawn after) */
         for (int s = 0; s < steps; s++) sim_step(0);
+        phys_ray_cache(0, 0);
+      }
       bool full = dirty || anim <= 13;
       if (kind != CARD_PAUSE || full) card_draw(anim, sel, full);
       dirty = false;
