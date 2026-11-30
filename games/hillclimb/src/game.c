@@ -1,5 +1,5 @@
 /* The game's screens: which one is up, the pause menu and the end of a run (the menus are in menu.c). */
-#include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include "game.h"
 #include "gfx.h"
@@ -10,6 +10,35 @@ bool g_nohud;   /* (pictures for the README: the road without the dashboard) */
 uint32_t g_frame;
 static uint32_t held;
 static int pause_sel, pause_ask, end_t;
+
+int fmt(char *out, size_t size, const char *f, ...) {
+  va_list ap;
+  va_start(ap, f);
+  size_t n = 0;
+  for (; *f; f++) {
+    char num[12];
+    const char *s = num;
+    if (*f != '%') {
+      num[0] = *f, num[1] = 0;
+    } else if (*++f == 's') {
+      s = va_arg(ap, const char *);
+    } else {   /* %d or %u */
+      int d = va_arg(ap, int);
+      unsigned u = *f == 'd' && d < 0 ? 0u - (unsigned)d : (unsigned)d;
+      char *e = num + sizeof num - 1;
+      *e = 0;
+      do *--e = (char)('0' + u % 10), u /= 10;
+      while (u);
+      if (*f == 'd' && d < 0) *--e = '-';
+      s = e;
+    }
+    for (; *s; s++)
+      if (n + 1 < size) out[n++] = *s;
+  }
+  if (size) out[n] = 0;
+  va_end(ap);
+  return (int)n;
+}
 
 void game_init(void) {
   save_restore_copy();
@@ -88,11 +117,11 @@ static void end_draw(void) {
   gfx_text(FONT_XL, 160, 54, title, run.end == END_DRIVER_DOWN ? rgb565(0xFF5A3C) : rgb565(0xFFC21A), C_BLACK, 1);
   char t[48], n[20];
   gfx_rrect(64, 74, 192, 112, 10, rgb565(0x2A2D33), 235);
-  snprintf(t, sizeof t, "%dm", (int)run.dist);
+  fmt(t, sizeof t, "%dm", (int)run.dist);
   gfx_text(FONT_L, 160, 102, t, C_WHITE, C_BLACK, 1);
   if (run.new_best && (end_t / 15) % 2 == 0) gfx_text(FONT_M, 160, 120, "NEW RECORD!", rgb565(0xFFE14A), C_BLACK, 1);
   else {
-    snprintf(t, sizeof t, "Best %dm", (int)sv.best[run.stage][run.vehicle]);
+    fmt(t, sizeof t, "Best %dm", (int)sv.best[run.stage][run.vehicle]);
     gfx_text(FONT_M, 160, 120, t, rgb565(0xC8CDD4), C_BLACK, 1);
   }
   format_number(n, run.coins);
@@ -134,6 +163,18 @@ void game_frame(uint32_t keys) {
     case MODE_PAUSE: pause_frame(pressed); break;
     case MODE_END: end_frame(pressed); break;
     default: menu_frame(keys, pressed); break;
+  }
+}
+
+uint32_t look_mix(uint32_t h, uint32_t v) { return (h ^ v) * 0x01000193u; }
+
+uint32_t game_look(void) {
+  uint32_t h = look_mix(0x811C9DC5u, (uint32_t)g_mode);
+  switch (g_mode) {
+    case MODE_RUN: return look_mix(h, g_frame);
+    case MODE_PAUSE: return look_mix(look_mix(h, (uint32_t)pause_sel), (uint32_t)pause_ask);
+    case MODE_END: return look_mix(h, end_t < 20 ? (uint32_t)end_t : (uint32_t)(end_t / 15 % 2) + 20);
+    default: return look_mix(h, menu_look());
   }
 }
 

@@ -90,6 +90,27 @@ def old_save(version, coins, levels, best00, stage_level0):
 
 
 def main():
+    # data.bin (format 2, tools/shrink.py): every picture and font read back by tools/shrink.py, then by the game's
+    # own reader and drawn (with the sanitizers)
+    here = os.path.dirname(os.path.abspath(__file__))
+    data = os.path.join(here, "..", "src", "data.bin")
+    p = subprocess.run([sys.executable, "-I", os.path.join(here, "..", "tools", "shrink.py"), "--check", data],
+                       capture_output=True, text=True)
+    check(p.returncode == 0 and "read back" in p.stdout, f"tools/shrink.py --check: {p.stdout} {p.stderr[-800:]}")
+    p = subprocess.run([PLAY, "--assets"], capture_output=True, text=True, env=ENV, timeout=300)
+    check(p.returncode == 0 and "ASSETS ok" in p.stdout, f"the pictures and fonts: {p.stdout[-800:]} {p.stderr[-1500:]}")
+    check(os.path.getsize(data) <= 64 * 1024, f"data.bin grew to {os.path.getsize(data)} bytes")
+
+    # the menus left alone are not drawn again (the calculator sleeps): the title blinks twice a second, the garage
+    # and the stages only change with a key
+    for keys, most, what in (("30:ok", 4, "the garage"), ("30:ok,60:ok", 4, "the stages"),
+                             ("30:ok,60:right,90:right,120:down", 6, "the garage's upgrades"), ("0:left", 26, "the title")):
+        d = fresh()
+        p = subprocess.run([PLAY, "--saves", d, "--keys", keys, "--looks", "600"], capture_output=True,
+                           text=True, env=ENV, timeout=300)
+        m = re.search(r"LOOKS (\d+)", p.stdout)
+        check(m and int(m.group(1)) <= most, f"{what} left alone is drawn again {m.group(1) if m else '?'} times in 10 s")
+        shutil.rmtree(d, ignore_errors=True)
     # every stage's ground: finite, bridges and pits apart, coins and fuel cans over the ground
     for st in range(len(STAGES)):
         p = subprocess.run([PLAY, "--ground", str(st)], capture_output=True, text=True, env=ENV, timeout=300)
@@ -270,7 +291,16 @@ def main():
         bad = p.returncode or "runtime error" in p.stderr or "AddressSanitizer" in p.stderr
         return seed, (p.stderr[-1500:] if bad else None)
 
+    def fuzz_draw(seed):   # random keys, every frame drawn: the menus' vehicles and stage cards, the runs
+        d = fresh()
+        p = play(["--fuzz", str(seed), "--coins", str(seed * 7919 % 9000000), "--frames", "1500", "--draw"], d)
+        shutil.rmtree(d, ignore_errors=True)
+        bad = p.returncode or "runtime error" in p.stderr or "AddressSanitizer" in p.stderr
+        return seed, (p.stderr[-1500:] if bad else None)
+
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        for seed, err in pool.map(fuzz_draw, range(1001, 1001 + (8 if QUICK else 30))):
+            check(err is None, f"random keys, drawn {seed}: {err}")
         for seed, err in pool.map(fuzz, range(1, sessions + 1)):
             check(err is None, f"random keys {seed}: {err}")
         for seed, err in pool.map(fuzz_run, range(1, len(STAGES) * len(VEHICLES) + 1)):

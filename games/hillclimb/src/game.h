@@ -2,6 +2,7 @@
 #ifndef HC_GAME_H
 #define HC_GAME_H
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "car.h"
 #include "stage.h"
@@ -81,18 +82,26 @@ extern uint32_t g_frame;
 void game_init(void);
 void game_frame(uint32_t keys);
 void game_draw(void);
+/* what the screen would show, in a number: drawn again only when it changes (a run: every time) */
+uint32_t game_look(void);
+uint32_t look_mix(uint32_t h, uint32_t v);
 void game_quit(void);               /* Home or On/Off: save and stop */
 
 void run_start(int vehicle, int stg);
 void run_frame(uint32_t keys);
 void run_draw(bool hud);
 void run_finish(void);              /* bank the run's coins and best */
+/* the menus: a vehicle as a run starts it (its chassis' centre at (x, y), s pixels a meter: run.car is lost); a
+ * stage's card (its sky, ground and surface) in a box */
+void run_show_vehicle(int vehicle, float x, float y, float s);
+void run_show_stage(int stage, int x, int y, int w, int h);
 uint32_t run_total(void);           /* coins collected and earned */
 
 /* menus (menu.c) */
 void menu_frame(uint32_t keys, uint32_t pressed);
 void menu_draw(void);
 void menu_enter(int mode);
+uint32_t menu_look(void);
 
 /* saves (save.c) */
 void save_load(void);
@@ -102,4 +111,6 @@ void save_restore_copy(void);
 /* drawing helpers shared by the screens */
 void draw_coins_counter(int x, int y, uint32_t n, int align);
 void format_number(char *out, uint32_t n);   /* 1,234,567 */
+/* snprintf's %d, %u and %s (without the C library's printf): the length written */
+int fmt(char *out, size_t size, const char *f, ...);
 #endif

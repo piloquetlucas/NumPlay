@@ -14,6 +14,7 @@ data.bin: "HCRD", the number of pictures and fonts, then a table of their offset
   a pixel: the letter's coverage in the high 4 bits, its dark outline's in the low 4; packed ones in runs (pack_glyphs)
 
 data.h names them (IMG_*, FONT_*); art.h is tools/art.py's vehicles in meters, for src/run.c.
+This is format 1; tools/shrink.py then turns it into what src/data.bin holds (format 2, about 60 KB).
 icon(REF) drew src/icon.png once (it is kept as it is now, with NumPlay's corners: tools/round_icons.py)."""
 import math
 import os
@@ -615,6 +616,10 @@ def main():
     print(f"data.bin: {len(out)} bytes, {len(blobs)} pictures, {len(fonts)} fonts")
     for (name, im, *_), b in sorted(zip(pics, blobs), key=lambda x: -len(x[1]))[:8]:
         print(f"  {name}: {im.width}x{im.height}, {len(b)} bytes")
+    # then what the game keeps of it: tools/shrink.py's format 2 (smaller pictures, 16 colours, two fonts)
+    import shrink
+    shrink.shrink(os.path.join(SRC, "data.bin"), os.path.join(SRC, "data.h"), os.path.join(SRC, "data.bin"),
+                  os.path.join(SRC, "data.h"))
 
 
 if __name__ == "__main__":

@@ -2,14 +2,15 @@
  *
  *   play [--frames N] [--keys "10-40:right,50:ok,..."] [--shots 30,60|every:N] [--out DIR] [--saves DIR]
  *        [--run STAGE,VEHICLE] [--levels E,S,T,A] [--coins N] [--auto] [--trace N] [--fuzz SEED]
- *        [--numbers VEHICLE] [--ground STAGE] [--draw]
+ *        [--numbers VEHICLE] [--ground STAGE] [--draw] [--assets] [--looks N (after --keys)]
  *
  * Keys: left right up down ok back home. "a-b:key" holds the key from frame a to b, "a:key" for one frame.
  * --run starts a run on that stage with that vehicle, past the menus; --auto then drives it like a player would
  * (gas, and the pedals to land on the wheels). Screenshots are DIR/shot_<frame>.ppm.
  * --fuzz presses random keys (its own generator, the same on every computer) through menus and runs; --numbers
  * prints the numbers a vehicle is built with (at --levels); --ground checks a stage's ground, bridges, pits and
- * coins over 6 km; --draw draws every frame (without saving it), as the calculator does.
+ * coins over 6 km; --draw draws every frame (without saving it), as the calculator does; --assets checks and draws
+ * every picture and font; --looks counts how often the screen would be drawn again in N frames (game_look).
  * At the end it prints how often the stage's ground formula was worked out (EVALS N), then the state: END mode M
  * dist D coins C total T over O end E level L flips F. */
 #include <math.h>
@@ -153,6 +154,79 @@ static int ground_check(int s) {
   return 0;
 }
 
+/* every picture and font of data.bin (format 2, tools/shrink.py): their sizes, palettes and pixels inside it, each
+ * pixel a colour of its palette; then each drawn turned and scaled, and every glyph of every font (with the
+ * sanitizers: nothing read outside them) */
+extern const uint8_t hc_data_end[];
+static int assets_check(void) {
+  static uint16_t band[SCREEN_W * GFX_BAND] __attribute__((aligned(4)));
+  gfx_init(band);
+  size_t size = (size_t)(hc_data_end - hc_data);
+  int bad = 0;
+  for (int id = 0; id < IMG_COUNT; id++) {
+    const Img *im = img(id);
+    const uint8_t *px = img_px(im);
+    bool ok = im->w && im->h && im->w <= SCREEN_W && im->h <= SCREEN_H && im->ncolors && im->zoom >= 1 &&
+              (size_t)4 * im->pal + (size_t)im->ncolors * (im->flags & IMG_OPAQUE ? 6 : 4) <= size &&
+              (const uint8_t *)im + sizeof *im <= hc_data_end;
+    unsigned cx = 0, cy = 0, cw = im->w, ch = im->h;
+    if (ok && im->flags & IMG_CROPPED) {
+      const uint8_t *c = img_crop(im);
+      cx = c[0], cy = c[1], cw = c[2], ch = c[3];
+      ok = cw && ch && cx + cw <= im->w && cy + ch <= im->h && im->clear < im->ncolors;
+    }
+    if (ok && !(im->flags & IMG_TILED)) ok = px + img_stride(im, cw) * ch <= hc_data_end;
+    for (unsigned y = 0; ok && y < im->h; y++)
+      for (unsigned x = 0; ok && x < im->w; x++) {
+        unsigned c = im->flags & IMG_TILED ? img_tile_index(im, px, (int)x, (int)y)
+                     : x - cx >= cw || y - cy >= ch ? im->clear
+                                                    : img_texel(px + (y - cy) * img_stride(im, cw), x - cx, img_bits(im));
+        ok = c < im->ncolors;
+      }
+    if (!ok) printf("picture %d is broken\n", id), bad++;
+    if (!ok) continue;
+    for (int a = 0; a < 4; a++) {   /* (drawn: level, turned, big, small, at the screen's edges) */
+      gfx_begin();
+      gfx_image(id, (float)(a * 100), (float)(a * 70), a == 2 ? 3.0f : a == 3 ? 0.3f : 1.0f, (float)a * 0.9f, 200);
+      gfx_image_box(id, -10 + a * 90, 230 - a * 80, 60 + a * 40, 30 + a * 20, 255);
+      gfx_image_px(id, (float)(300 - a * 110), (float)(a * 75 - 10), 255 - a * 50);
+      gfx_end();
+    }
+  }
+  for (int f = 0; f < FONT_COUNT; f++) {
+    const Font *fo = font(f);
+    const Glyph *gl = font_glyphs(fo);
+    if (fo->first != 32 || fo->count != 95) printf("font %d is broken\n", f), bad++;
+    for (int c = 0; c < fo->count; c++)
+      if (font_bits(fo) + gl[c].off + (gl[c].w * gl[c].h + 3) / 4 > hc_data_end) printf("font %d glyph %d\n", f, c), bad++;
+    char all[96];
+    for (int c = 0; c < 95; c++) all[c] = (char)(32 + c);
+    all[95] = 0;
+    gfx_begin();
+    for (int y = 0; y < 3; y++) gfx_text(f, -40 * y, 20 + 110 * y, all + 30 * y, C_WHITE, C_BLACK, y);
+    gfx_end();
+  }
+  printf("ASSETS %s: %d pictures, %d fonts, %u bytes\n", bad ? "broken" : "ok", IMG_COUNT, FONT_COUNT, (unsigned)size);
+  return bad != 0;
+}
+
+/* how often a screen left alone is drawn again (game_look): N frames of the menus (and a run) after the keys */
+static int looks(int frames) {
+  int n = 0;
+  uint32_t last = game_look();
+  for (int f = 0; f < frames; f++) {
+    uint32_t k = 0;
+    for (int i = 0; i < nholds; i++)
+      if (f >= holds[i].a && f <= holds[i].b) k |= holds[i].k;
+    host_keys = k;
+    game_frame(k);
+    uint32_t l = game_look();
+    if (l != last) n++, last = l;
+  }
+  printf("LOOKS %d mode %d\n", n, g_mode);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   int frames = 600, run_stage = -1, run_vehicle = 0, trace = 0, numbers = -1;
   bool fuzz = false;
@@ -186,6 +260,14 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--fuzz")) fuzz = true, fuzz_state = (uint32_t)atol(argv[++i]);
     else if (!strcmp(argv[i], "--numbers")) numbers = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--ground")) return ground_check(atoi(argv[++i]));
+    else if (!strcmp(argv[i], "--assets")) return assets_check();
+    else if (!strcmp(argv[i], "--looks")) {
+      int n = atoi(argv[++i]);
+      static uint16_t band[SCREEN_W * GFX_BAND] __attribute__((aligned(4)));
+      gfx_init(band);
+      game_init();
+      return looks(n);
+    }
     else if (!strcmp(argv[i], "--things")) {   /* where the first bridges, tunnels and fuel cans of a stage are */
       stage_set(atoi(argv[++i]));
       float b0, len, by, f, fy;
@@ -210,7 +292,7 @@ int main(int argc, char **argv) {
   }
   mkdir("build", 0755);
   mkdir(out, 0755);
-  static uint16_t band[SCREEN_W * GFX_BAND];
+  static uint16_t band[SCREEN_W * GFX_BAND] __attribute__((aligned(4)));
   gfx_init(band);
   game_init();
   if (coins >= 0) sv.coins = (uint32_t)coins;

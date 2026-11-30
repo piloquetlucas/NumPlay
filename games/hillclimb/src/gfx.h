@@ -17,10 +17,10 @@ static inline uint16_t rgb565(uint32_t rgb) {   /* 0xRRGGBB */
 #define C_WHITE 0xFFFF
 
 #define GFX_BAND 24           /* rows rasterised at a time */
-#define GFX_MAX_CMDS 360
+#define GFX_MAX_CMDS 256   /* (the busiest frames use under 100) */
 #define GFX_TEXT_POOL 1024
 
-/* the band: SCREEN_W * GFX_BAND pixels */
+/* the band: SCREEN_W * GFX_BAND pixels, 4-byte aligned */
 void gfx_init(uint16_t *band);
 void gfx_begin(void);
 void gfx_end(void);
@@ -29,11 +29,13 @@ void gfx_end(void);
 void gfx_fill(int x, int y, int w, int h, uint16_t c, int alpha);
 void gfx_rrect(int x, int y, int w, int h, int r, uint16_t c, int alpha);   /* rounded corners */
 void gfx_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom);  /* 0xRRGGBB, top to bottom */
-/* each row of the screen its colour (the sky), from rows[0] at y0 */
-void gfx_rows(const uint16_t *rows, int y0, int y1);
-/* picture id, its pivot at (x, y), `scale` screen pixels for one of its own, turned by `angle` radians
- * (counterclockwise on the screen) */
+/* each row of a box its colour (the sky), from rows[0] at y0 */
+void gfx_rows(const uint16_t *rows, int x0, int y0, int x1, int y1);
+/* picture id, its pivot at (x, y), `scale` screen pixels for one of its own (times its zoom), turned by `angle`
+ * radians (counterclockwise on the screen) */
 void gfx_image(int id, float x, float y, float scale, float angle, int alpha);
+/* the same at its size times its zoom, level, its pixels not filtered (quick: the dashboard, the clouds) */
+void gfx_image_px(int id, float x, float y, int alpha);
 /* the same, its top-left at (x, y), w x h screen pixels */
 void gfx_image_box(int id, int x, int y, int w, int h, int alpha);
 /* text with a dark outline: y is the baseline; align 0 left, 1 centred, 2 right of x; its width */
@@ -49,10 +51,12 @@ typedef struct {
   int16_t floor[SCREEN_W];    /* the surface's line, screen rows x 8; past the bottom: none */
   int16_t ceil[SCREEN_W];     /* the ceiling's line x 8; above the top: none */
   uint8_t su[SCREEN_W];       /* the surface strip's column (0-255) */
-  uint8_t gu[SCREEN_W];       /* the ground's column (0-127) */
+  uint8_t gu[SCREEN_W];       /* the ground's column (0-127; its picture may be smaller, each pixel drawn bigger) */
   int32_t gv0, gdv;           /* the ground's row at the screen's top and down each row (16.16) */
   int16_t above, below;       /* rows of the surface strip above and below its line */
-  uint8_t surf, ground, csurf, cground;   /* pictures: the strip and the ground, under it and over the ceiling */
+  int16_t bottom;             /* the rows from here down are left as they are */
+  uint8_t surf, ground, csurf;   /* pictures: the strip and the ground (under the line and over the ceiling's), the
+                                  * ceiling's strip */
   bool ceiling;
   uint16_t shade;             /* the ground darkens towards this colour, deeper (0: not) */
   int16_t liquid[SCREEN_W];   /* a pit's surface's line x 8 (32000: none), its picture, its rows down a screen row */

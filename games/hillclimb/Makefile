@@ -4,7 +4,8 @@
 #   make host       build/play: the game on a computer, for tests and screenshots
 #   make test       the game played on a computer (tests/check.py, with the sanitizers)
 #   make data       src/data.bin, src/data.h and src/art.h from the public material tools/fetch.py gathers
-#                   (REF=its folder, Python + Pillow + NumPy + pngquant)
+#                   (REF=its folder, Python + Pillow + NumPy + pngquant), then made small (tools/shrink.py)
+#   make module     NumPlay's module of it (output/module.o): no libraries, no icon
 Q ?= @
 # the ARM toolchain on the PATH, or in TOOLCHAIN=<its bin folder>
 TOOLCHAIN ?=
@@ -34,12 +35,27 @@ CFLAGS += -fno-tree-loop-distribute-patterns -flto -fno-fat-lto-objects -fwhole-
 CFLAGS += -ffunction-sections -fdata-sections $(EXTRA)
 CXXFLAGS = $(filter-out -std=gnu11,$(CFLAGS)) -std=gnu++11 -fno-exceptions -fno-rtti -fno-threadsafe-statics
 CXXFLAGS += -fno-use-cxa-atexit -DNDEBUG -Isrc/box2d -Wno-unused-but-set-variable -Wno-class-memaccess
+# the physics small too: as fast as at -O2 in tools/emu.py (the drawing takes most of a frame), and 17 KB less
+PHYS_OPT ?= -Os
 LDFLAGS = -Wl,--relocatable -nostartfiles --specs=nano.specs
 LDFLAGS += -Wl,-e,main -Wl,-u,eadk_app_name -Wl,-u,eadk_app_icon -Wl,-u,eadk_api_level
 LDFLAGS += -Wl,--gc-sections -flinker-output=nolto-rel
 
-.PHONY: build check clean host test data
+.PHONY: build check clean host test data module
 build: $(BUILD_DIR)/hillclimb.nwa
+
+# NumPlay's module: the same code, partially linked without any library and without the icon (the launcher's
+# base.o has the C library, maths, libgcc and the C++ runtime: car.cpp then leaves out its operator delete and
+# __cxa_pure_virtual)
+MOD_PHYS_OBJ = $(BUILD_DIR)/modphys/car.o $(filter-out $(BUILD_DIR)/phys/car.o,$(PHYS_OBJ))
+module: $(BUILD_DIR)/module.o
+$(BUILD_DIR)/modphys/car.o: src/car.cpp $(HEADERS) $(BOX2D_H)
+	@mkdir -p $(@D)
+	$(Q) $(CXX) $(CXXFLAGS) $(PHYS_OPT) -DNP_MODULE -c $< -o $@
+$(BUILD_DIR)/module.o: $(HOT) src/plat_eadk.c $(COLD_OBJ) $(MOD_PHYS_OBJ) $(HEADERS) $(BUILD_DIR)/data.o
+	@echo "LD      $@"
+	$(Q) $(CC) $(CFLAGS) -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel \
+	  $(HOT) src/plat_eadk.c $(COLD_OBJ) $(MOD_PHYS_OBJ) $(BUILD_DIR)/data.o -o $@
 
 # apps get 133652 bytes of RAM on custom builds of Epsilon 25.2 (148928 or more on official ones); installed on its
 # own, the app must fit the calculator's space for apps (0x90200000 to 0x903F0000 in its flash)
@@ -60,7 +76,7 @@ $(BUILD_DIR)/cold/%.o: src/%.c $(HEADERS)
 
 $(BUILD_DIR)/phys/%.o: src/%.cpp $(HEADERS) $(BOX2D_H)
 	@mkdir -p $(@D)
-	$(Q) $(CXX) $(CXXFLAGS) -c $< -o $@
+	$(Q) $(CXX) $(CXXFLAGS) $(PHYS_OPT) -c $< -o $@
 
 $(BUILD_DIR)/hillclimb.nwa: $(HOT) src/plat_eadk.c $(COLD_OBJ) $(PHYS_OBJ) $(HEADERS) $(BUILD_DIR)/icon.o $(BUILD_DIR)/data.o
 	@echo "LD      $@"
@@ -115,7 +131,7 @@ PORT_CXXFLAGS = -DNDEBUG -Isrc/box2d
 PORT_DATA = $(if $(filter casio-cg,$(TARGET)),build/casio-cg/data_be.bin,src/data.bin)
 PORT_DEPS = $(filter build/%,$(PORT_DATA))
 PORT_FLAGS = -DEPSILON_XL=1 -DDATA_BIN='"$(PORT_DATA)"'
-include ../../platform/port.mk
+-include ../../platform/port.mk
 build/casio-cg/data_be.bin: src/data.bin tools/bigendian.py
 	@mkdir -p $(@D)
 	$(Q) python3 tools/bigendian.py $< $@

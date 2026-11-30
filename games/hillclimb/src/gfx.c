@@ -12,9 +12,9 @@ typedef struct {
     struct { uint16_t c; } fill;
     struct { float x, y, w, h; uint16_t c; int16_t r; } rr;
     struct { uint32_t top, bottom; int16_t y, h; } grad;
-    struct { const uint16_t *rows; } rows;
+    struct { const uint16_t *rows; int16_t y; } rows;
     struct { const Img *im; int32_t ua, ub, va, vb, u0, v0; } image;   /* u = u0 + ua x + ub y (16.16) */
-    struct { const Img *im; int16_t x, y; } blit;                        /* unscaled, its top-left */
+    struct { const Img *im; int16_t x, y; uint8_t zs; } blit;            /* its top-left; log2 of its zoom */
     struct { const char *s; uint8_t font; uint16_t c, oc; int16_t x, y; } text;
     struct { float x, y, r, t; uint16_t c; } circle;
     struct { float ax, ay, bx, by, r; uint16_t c; } tube;
@@ -90,9 +90,9 @@ void gfx_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom) {
   k->grad.top = top, k->grad.bottom = bottom, k->grad.y = (int16_t)y, k->grad.h = (int16_t)h;
 }
 
-void gfx_rows(const uint16_t *rows, int y0, int y1) {
-  Cmd *k = add(C_ROWS, 0, y0, SCREEN_W, y1, 255);
-  if (k) k->rows.rows = rows - y0;
+void gfx_rows(const uint16_t *rows, int x0, int y0, int x1, int y1) {
+  Cmd *k = add(C_ROWS, x0, y0, x1, y1, 255);
+  if (k) k->rows.rows = rows, k->rows.y = (int16_t)y0;
 }
 
 static void corners(float x, float y, float scale, float ca, float sa, float u, float v, float *sx, float *sy) {
@@ -102,22 +102,34 @@ static void corners(float x, float y, float scale, float ca, float sa, float u, 
 
 void gfx_image_point(int id, float x, float y, float scale, float angle, float u, float v, float *sx, float *sy) {
   const Img *im = img(id);
-  corners(x, y, scale, cosf(angle), sinf(angle), u - im->px4 / 4.0f, v - im->py4 / 4.0f, sx, sy);
+  corners(x, y, scale * im->zoom, cosf(angle), sinf(angle), u - im->px4 / 4.0f, v - im->py4 / 4.0f, sx, sy);
 }
 
 /* a picture at its own size, its top-left on a pixel: copied, not filtered */
-static void blit(const Img *im, int x, int y, int alpha) {
-  Cmd *k = add(C_BLIT, x, y, x + im->w, y + im->h, alpha);
-  if (k) k->blit.im = im, k->blit.x = (int16_t)x, k->blit.y = (int16_t)y;
+static void blit(const Img *im, int x, int y, int zs, int alpha) {
+  Cmd *k = add(C_BLIT, x, y, x + (im->w << zs), y + (im->h << zs), alpha);
+  if (k) k->blit.im = im, k->blit.x = (int16_t)x, k->blit.y = (int16_t)y, k->blit.zs = (uint8_t)zs;
+}
+
+void gfx_image_px(int id, float x, float y, int alpha) {
+  const Img *im = img(id);
+  int zs = im->zoom == 2 ? 1 : im->zoom == 4 ? 2 : im->zoom == 8 ? 3 : 0;
+  if (im->flags & IMG_TILED || 1 << zs != im->zoom) {   /* (tiled ones: only at their size) */
+    gfx_image(id, x, y, 1, 0, alpha);
+    return;
+  }
+  blit(im, (int)floorf(x - (float)(im->px4 << zs) / 4.0f + 0.5f), (int)floorf(y - (float)(im->py4 << zs) / 4.0f + 0.5f), zs,
+       alpha);
 }
 
 void gfx_image(int id, float x, float y, float scale, float angle, int alpha) {
   const Img *im = img(id);
+  scale *= im->zoom;   /* (a picture of the menus kept smaller) */
   if (scale <= 0.01f) return;
   /* (a wheel's angle grows with the distance, and sinf and cosf get slow past 200 or so) */
   if (angle > 6.2831853f || angle < -6.2831853f) angle = fmodf(angle, 6.2831853f);
   if (angle == 0 && scale > 0.999f && scale < 1.001f) {
-    blit(im, (int)floorf(x - im->px4 / 4.0f + 0.5f), (int)floorf(y - im->py4 / 4.0f + 0.5f), alpha);
+    blit(im, (int)floorf(x - im->px4 / 4.0f + 0.5f), (int)floorf(y - im->py4 / 4.0f + 0.5f), 0, alpha);
     return;
   }
   float ca = cosf(angle), sa = sinf(angle), px = im->px4 / 4.0f, py = im->py4 / 4.0f;
@@ -151,7 +163,7 @@ void gfx_image_box(int id, int x, int y, int w, int h, int alpha) {
   const Img *im = img(id);
   if (w <= 0 || h <= 0) return;
   if (w == im->w && h == im->h) {
-    blit(im, x, y, alpha);
+    blit(im, x, y, 0, alpha);
     return;
   }
   Cmd *k = add(C_IMAGE, x, y, x + w, y + h, alpha);
@@ -171,7 +183,7 @@ int gfx_text_width(int fid, const char *s) {
     int c = (uint8_t)*s - f->first;
     if (c >= 0 && c < f->count) w += g[c].adv;
   }
-  return w;
+  return w * font_scale(fid);
 }
 
 int gfx_text(int fid, int x, int y, const char *s, uint16_t color, uint16_t outline, int align) {
@@ -180,7 +192,8 @@ int gfx_text(int fid, int x, int y, const char *s, uint16_t color, uint16_t outl
   if (align == 1) x -= w / 2;
   else if (align == 2) x -= w;
   if (npool + n + 1 > GFX_TEXT_POOL) return w;
-  Cmd *k = add(C_TEXT, x - 4, y - f->ascent - 4, x + w + 6, y + f->height - f->ascent + 4, 255);
+  int sc = font_scale(fid);
+  Cmd *k = add(C_TEXT, x - 4, y - f->ascent * sc - 4, x + w + 6, y + (f->height - f->ascent) * sc + 4, 255);
   if (!k) return w;
   memcpy(pool + npool, s, (size_t)n + 1);
   k->text.s = pool + npool;
@@ -282,10 +295,15 @@ __attribute__((noinline)) static void paint_vgrad(const Cmd *k, int y0, int y1) 
   }
 }
 
+typedef uint32_t __attribute__((may_alias)) pair_t;   /* (the band is 4-byte aligned: gfx_init) */
 __attribute__((noinline)) static void paint_rows(const Cmd *k, int y0, int y1) {
   for (int y = y0; y < y1; y++) {
-    uint16_t c = k->rows.rows[y], *p = band + (y - by0) * SCREEN_W;
-    for (int x = 0; x < SCREEN_W; x++) p[x] = c;
+    uint16_t c = k->rows.rows[y - k->rows.y], *p = band + (y - by0) * SCREEN_W;
+    int x = k->x0, x1 = k->x1;
+    if (x & 1) p[x++] = c;
+    pair_t *q = (pair_t *)(void *)(p + x), cc = c | (uint32_t)c << 16;   /* (two pixels at a time) */
+    for (; x + 1 < x1; x += 2) *q++ = cc;
+    if (x < x1) p[x] = c;
   }
 }
 
@@ -329,41 +347,6 @@ static void span(int32_t t0, int32_t dt, int32_t lo, int32_t hi, int *x0, int *x
 }
 #endif
 
-__attribute__((noinline)) static void paint_image(const Cmd *k, int y0, int y1) {
-  const Img *im = k->image.im;
-  const uint32_t *pal = img_pal(im);
-  const uint8_t *px = img_px(im);
-  int w = im->w, h = im->h;
-  int32_t umax = (w - 1) << 16, vmax = (h - 1) << 16;
-  uint32_t ga = k->alpha;
-  for (int y = y0; y < y1; y++) {
-    int32_t ur = k->image.u0 + k->image.ub * y, vr = k->image.v0 + k->image.vb * y;
-    int x0 = k->x0, x1 = k->x1;
-    span(ur, k->image.ua, 0, umax, &x0, &x1);
-    span(vr, k->image.va, 0, vmax, &x0, &x1);
-    if (x0 >= x1) continue;
-    int32_t u = ur + k->image.ua * x0, v = vr + k->image.va * x0;
-    uint16_t *p = band + (y - by0) * SCREEN_W + x0;
-    for (int x = x0; x < x1; x++, p++, u += k->image.ua, v += k->image.va) {
-      int iu = u >> 16, iv = v >> 16;
-      if ((unsigned)iu > (unsigned)(w - 1) || (unsigned)iv > (unsigned)(h - 1)) continue;   /* (rounding at the ends) */
-      int iu1 = iu < w - 1 ? iu + 1 : iu, iv1 = iv < h - 1 ? w : 0;
-      const uint8_t *r0 = px + iv * w;
-      uint32_t c00 = pal[r0[iu]], c01 = pal[r0[iu1]], c10 = pal[r0[iu + iv1]], c11 = pal[r0[iu1 + iv1]];
-      if (!((c00 | c01 | c10 | c11) >> 24)) continue;   /* (all four see-through) */
-      uint32_t fu = (u >> 12) & 15, fv = (v >> 12) & 15;
-      uint32_t w11 = fu * fv, w01 = fu * (16 - fv), w10 = (16 - fu) * fv, w00 = 256 - w11 - w01 - w10;
-      uint32_t rb = ((c00 & 0xFF00FF) * w00 + (c01 & 0xFF00FF) * w01 + (c10 & 0xFF00FF) * w10 + (c11 & 0xFF00FF) * w11) >> 8;
-      uint32_t ag = (((c00 >> 8) & 0xFF00FF) * w00 + ((c01 >> 8) & 0xFF00FF) * w01 + ((c10 >> 8) & 0xFF00FF) * w10 +
-                     ((c11 >> 8) & 0xFF00FF) * w11) >> 8;
-      if (ga < 255) rb = (rb & 0xFF00FF) * ga >> 8, ag = (ag & 0xFF00FF) * ga >> 8;
-      uint32_t a = (ag >> 16) & 255;
-      if (a < 3) continue;
-      over(p, rb & 255, ag & 255, (rb >> 16) & 255, a);
-    }
-  }
-}
-
 /* four texels (premultiplied) mixed for the fractions of (u, v) and faded by ga, over the pixel (as paint_image) */
 static inline void mix4(uint16_t *p, uint32_t c00, uint32_t c01, uint32_t c10, uint32_t c11, int32_t u, int32_t v,
                         uint32_t ga) {
@@ -378,18 +361,90 @@ static inline void mix4(uint16_t *p, uint32_t c00, uint32_t c01, uint32_t c10, u
   if (a >= 3) over(p, rb & 255, ag & 255, (rb >> 16) & 255, a);
 }
 
+/* (u and v held in the picture: a menu's picture drawn bigger goes on half a pixel past its edge pixels, as far as
+ * its drawing reaches; the road's pictures stop at their edge pixels' centres, their edges being see-through) */
+static inline int32_t clamp16(int32_t t, int32_t hi) { return t < 0 ? 0 : t > hi ? hi : t; }
+
+/* a texel of rows r0 and r1 mixed for fv (0-16 / 16): its red and blue, and its green and alpha, 0xFF00FF each */
+static inline void vmix(uint32_t c0, uint32_t c1, uint32_t fv, uint32_t *rb, uint32_t *ag) {
+  *rb = ((c0 & 0xFF00FF) * (16 - fv) + (c1 & 0xFF00FF) * fv) >> 4 & 0xFF00FF;
+  *ag = (((c0 >> 8) & 0xFF00FF) * (16 - fv) + ((c1 >> 8) & 0xFF00FF) * fv) >> 4 & 0xFF00FF;
+}
+
+/* a row of a level picture (v the same all along it: the menus' pictures drawn bigger, the clouds, the dashboard):
+ * each pair of texels mixed down once, then across for each pixel; pixels n from p, u from u by ua (16.16) */
+static void level_row(uint16_t *p, int n, int32_t u, int32_t ua, int32_t umax, const uint8_t *r0, const uint8_t *r1,
+                      int b, const uint32_t *pal, uint32_t fv, uint32_t ga) {
+  int last = -1;
+  uint32_t rb0 = 0, ag0 = 0, rb1 = 0, ag1 = 0;
+  for (; n > 0; n--, p++, u += ua) {
+    int32_t cu = clamp16(u, umax);
+    int iu = cu >> 16;
+    if (iu != last) {
+      unsigned iu1 = (cu < umax) ? (unsigned)iu + 1 : (unsigned)iu;
+      vmix(pal[img_texel(r0, (unsigned)iu, b)], pal[img_texel(r1, (unsigned)iu, b)], fv, &rb0, &ag0);
+      vmix(pal[img_texel(r0, iu1, b)], pal[img_texel(r1, iu1, b)], fv, &rb1, &ag1);
+      last = iu;
+    }
+    if (!(ag0 | ag1)) continue;   /* (all see-through) */
+    uint32_t fu = (uint32_t)(cu >> 12) & 15;
+    uint32_t rb = (rb0 * (16 - fu) + rb1 * fu) >> 4 & 0xFF00FF, ag = (ag0 * (16 - fu) + ag1 * fu) >> 4 & 0xFF00FF;
+    if (ga < 255) rb = (rb * ga >> 8) & 0xFF00FF, ag = (ag * ga >> 8) & 0xFF00FF;
+    uint32_t a = ag >> 16;
+    if (a >= 3) over(p, rb & 255, ag & 255, rb >> 16, a);
+  }
+}
+
+static inline __attribute__((always_inline)) void image(const Cmd *k, int y0, int y1, int b) {
+  const Img *im = k->image.im;
+  const uint32_t *pal = img_pal(im);
+  const uint8_t *px = img_px(im);
+  int w = im->w, h = im->h, stride = (int)img_stride(im, (unsigned)w);
+  int32_t umax = (w - 1) << 16, vmax = (h - 1) << 16, edge = im->ppm4 ? 0 : 0x7FFF;   /* (clamp16) */
+  uint32_t ga = k->alpha;
+  for (int y = y0; y < y1; y++) {
+    int32_t ur = k->image.u0 + k->image.ub * y, vr = k->image.v0 + k->image.vb * y;
+    int x0 = k->x0, x1 = k->x1;
+    span(ur, k->image.ua, -edge, umax + edge, &x0, &x1);
+    span(vr, k->image.va, -edge, vmax + edge, &x0, &x1);
+    if (x0 >= x1) continue;
+    int32_t u = ur + k->image.ua * x0, v = vr + k->image.va * x0;
+    uint16_t *p = band + (y - by0) * SCREEN_W + x0;
+    if (!k->image.va) {
+      int32_t cv = clamp16(v, vmax);
+      const uint8_t *r0 = px + (cv >> 16) * stride, *r1 = (cv >> 16) < h - 1 ? r0 + stride : r0;
+      level_row(p, x1 - x0, u, k->image.ua, umax, r0, r1, b, pal, (uint32_t)(cv >> 12) & 15, ga);
+      continue;
+    }
+    for (int x = x0; x < x1; x++, p++, u += k->image.ua, v += k->image.va) {
+      int32_t cu = clamp16(u, umax), cv = clamp16(v, vmax);
+      unsigned iu = (unsigned)cu >> 16, iv = (unsigned)cv >> 16, iu1 = iu < (unsigned)w - 1 ? iu + 1 : iu;
+      const uint8_t *r0 = px + iv * (unsigned)stride, *r1 = iv < (unsigned)h - 1 ? r0 + stride : r0;
+      mix4(p, pal[img_texel(r0, iu, b)], pal[img_texel(r0, iu1, b)], pal[img_texel(r1, iu, b)], pal[img_texel(r1, iu1, b)],
+           cu, cv, ga);
+    }
+  }
+}
+__attribute__((noinline)) static void paint_image(const Cmd *k, int y0, int y1) {
+  int b = img_bits(k->image.im);
+  if (b == 2) image(k, y0, y1, 2);
+  else image(k, y0, y1, b);
+}
+
 /* a cropped picture's texel (u, v) from its crop's top-left: see-through outside it */
-static inline uint32_t crop_texel(const uint32_t *pal, const uint8_t *px, int cw, int ch, int u, int v, uint32_t clear) {
-  return (unsigned)u < (unsigned)cw && (unsigned)v < (unsigned)ch ? pal[px[v * cw + u]] : clear;
+static inline uint32_t crop_texel(const uint32_t *pal, const uint8_t *px, int stride, int b, int cw, int ch, int u, int v,
+                                  uint32_t clear) {
+  return (unsigned)u < (unsigned)cw && (unsigned)v < (unsigned)ch ? pal[img_texel(px + v * stride, (unsigned)u, b)] : clear;
 }
 
 /* paint_image for a cropped picture: the texels around its crop are see-through, so only the pixels whose filter
  * reaches the crop are painted (with a texel to spare), and inside it the texels are read straight */
-__attribute__((noinline)) static void paint_image_cropped(const Cmd *k, int y0, int y1) {
+static inline __attribute__((always_inline)) void image_cropped(const Cmd *k, int y0, int y1, int b) {
   const Img *im = k->image.im;
   const uint32_t *pal = img_pal(im);
   const uint8_t *px = img_px(im), *crop = img_crop(im);
   int w = im->w, h = im->h, cx = crop[0], cy = crop[1], cw = crop[2], ch = crop[3];
+  int stride = (int)img_stride(im, (unsigned)cw);
   int32_t umax = (w - 1) << 16, vmax = (h - 1) << 16;
   int32_t ulo = cx > 2 ? (cx - 2) << 16 : 0, uhi = cx + cw + 1 < w - 1 ? (cx + cw + 1) << 16 : umax;
   int32_t vlo = cy > 2 ? (cy - 2) << 16 : 0, vhi = cy + ch + 1 < h - 1 ? (cy + ch + 1) << 16 : vmax;
@@ -408,110 +463,74 @@ __attribute__((noinline)) static void paint_image_cropped(const Cmd *k, int y0, 
       int cu = iu - cx, cv = iv - cy;
       uint32_t c00, c01, c10, c11;
       if ((unsigned)cu < (unsigned)(cw - 1) && (unsigned)cv < (unsigned)(ch - 1)) {
-        const uint8_t *r0 = px + cv * cw + cu;
-        c00 = pal[r0[0]], c01 = pal[r0[1]], c10 = pal[r0[cw]], c11 = pal[r0[cw + 1]];
+        const uint8_t *r0 = px + cv * stride, *r1 = r0 + stride;
+        c00 = pal[img_texel(r0, (unsigned)cu, b)], c01 = pal[img_texel(r0, (unsigned)cu + 1, b)];
+        c10 = pal[img_texel(r1, (unsigned)cu, b)], c11 = pal[img_texel(r1, (unsigned)cu + 1, b)];
       } else {   /* on the crop's edge */
         int cu1 = iu < w - 1 ? cu + 1 : cu, cv1 = iv < h - 1 ? cv + 1 : cv;
-        c00 = crop_texel(pal, px, cw, ch, cu, cv, clear), c01 = crop_texel(pal, px, cw, ch, cu1, cv, clear);
-        c10 = crop_texel(pal, px, cw, ch, cu, cv1, clear), c11 = crop_texel(pal, px, cw, ch, cu1, cv1, clear);
+        c00 = crop_texel(pal, px, stride, b, cw, ch, cu, cv, clear), c01 = crop_texel(pal, px, stride, b, cw, ch, cu1, cv, clear);
+        c10 = crop_texel(pal, px, stride, b, cw, ch, cu, cv1, clear), c11 = crop_texel(pal, px, stride, b, cw, ch, cu1, cv1, clear);
       }
       mix4(p, c00, c01, c10, c11, u, v, ga);
     }
   }
 }
-
-/* paint_blit for a cropped picture: only its crop (around it, it is see-through) */
-__attribute__((noinline)) static void paint_blit_cropped(const Cmd *k, int y0, int y1) {
-  const Img *im = k->blit.im;
-  const uint32_t *pal = img_pal(im);
-  const uint8_t *px = img_px(im), *crop = img_crop(im);
-  uint32_t ga = k->alpha;
-  int x0 = k->x0, x1 = k->x1;
-  if (x0 < k->blit.x + crop[0]) x0 = k->blit.x + crop[0];
-  if (x1 > k->blit.x + crop[0] + crop[2]) x1 = k->blit.x + crop[0] + crop[2];
-  if (y0 < k->blit.y + crop[1]) y0 = k->blit.y + crop[1];
-  if (y1 > k->blit.y + crop[1] + crop[3]) y1 = k->blit.y + crop[1] + crop[3];
-  if (x0 >= x1 || y0 >= y1) return;
-  bool solid = im->flags & IMG_OPAQUE && ga == 255;
-  const uint16_t *pal565 = solid ? img_pal565(im) : NULL;
-  for (int y = y0; y < y1; y++) {
-    const uint8_t *src = px + (y - k->blit.y - crop[1]) * crop[2];
-    uint16_t *p = band + (y - by0) * SCREEN_W;
-    if (solid) {
-      for (int x = x0; x < x1; x++) p[x] = pal565[src[x - k->blit.x - crop[0]]];
-      continue;
-    }
-    for (int x = x0; x < x1; x++) {
-      uint32_t c = pal[src[x - k->blit.x - crop[0]]], a = c >> 24;
-      if (!a) continue;
-      if (ga < 255) {
-        uint32_t rb = (c & 0xFF00FF) * ga >> 8, g = ((c >> 8) & 0xFF00FF) * ga >> 8;
-        c = (rb & 0xFF00FF) | (g & 0xFF00FF) << 8, a = c >> 24;
-      }
-      over(p + x, c & 255, (c >> 8) & 255, (c >> 16) & 255, a);
-    }
-  }
+/* (16 colours, the most of them, made apart: its pixels read quicker) */
+__attribute__((noinline)) static void paint_image_cropped(const Cmd *k, int y0, int y1) {
+  int b = img_bits(k->image.im);
+  if (b == 2) image_cropped(k, y0, y1, 2);
+  else image_cropped(k, y0, y1, b);
 }
 
-__attribute__((noinline)) static void paint_blit(const Cmd *k, int y0, int y1) {
+/* a picture at its size times its zoom (each of its pixels a square of them, not filtered), its top-left on a pixel;
+ * a cropped one only in its crop (around it, it is see-through) */
+static inline __attribute__((always_inline)) void blit_rows(const Cmd *k, int y0, int y1, int b) {
   const Img *im = k->blit.im;
   const uint32_t *pal = img_pal(im);
   const uint8_t *px = img_px(im);
   uint32_t ga = k->alpha;
-  int x0 = k->x0, x1 = k->x1;
+  int zs = k->blit.zs, cx = 0, cy = 0, cw = im->w, ch = im->h;
+  if (im->flags & IMG_CROPPED) {
+    const uint8_t *c = img_crop(im);
+    cx = c[0], cy = c[1], cw = c[2], ch = c[3];
+  }
+  int ox = k->blit.x + (cx << zs), oy = k->blit.y + (cy << zs), x0 = k->x0, x1 = k->x1;
+  if (x0 < ox) x0 = ox;
+  if (x1 > ox + (cw << zs)) x1 = ox + (cw << zs);
+  if (y0 < oy) y0 = oy;
+  if (y1 > oy + (ch << zs)) y1 = oy + (ch << zs);
+  if (x0 >= x1 || y0 >= y1) return;
   bool solid = im->flags & IMG_OPAQUE && ga == 255;
   const uint16_t *pal565 = solid ? img_pal565(im) : NULL;
+  int stride = (int)img_stride(im, (unsigned)cw);
   for (int y = y0; y < y1; y++) {
-    const uint8_t *src = px + (y - k->blit.y) * im->w - k->blit.x;
+    const uint8_t *src = px + ((y - oy) >> zs) * stride;
     uint16_t *p = band + (y - by0) * SCREEN_W;
-    if (solid) {
-      for (int x = x0; x < x1; x++) p[x] = pal565[src[x]];
-      continue;
-    }
-    for (int x = x0; x < x1; x++) {
-      uint32_t c = pal[src[x]], a = c >> 24;
-      if (!a) continue;
+    for (int x = x0; x < x1;) {   /* (a pixel of the picture at a time: 1 << zs of the screen's) */
+      unsigned u = (unsigned)(x - ox) >> zs;
+      int xe = ox + (int)((u + 1) << zs);
+      if (xe > x1) xe = x1;
+      if (solid) {
+        for (uint16_t c = pal565[img_texel(src, u, b)]; x < xe; x++) p[x] = c;
+        continue;
+      }
+      uint32_t c = pal[img_texel(src, u, b)], a = c >> 24;
+      if (!a) {
+        x = xe;
+        continue;
+      }
       if (ga < 255) {
         uint32_t rb = (c & 0xFF00FF) * ga >> 8, g = ((c >> 8) & 0xFF00FF) * ga >> 8;
         c = (rb & 0xFF00FF) | (g & 0xFF00FF) << 8, a = c >> 24;
       }
-      over(p + x, c & 255, (c >> 8) & 255, (c >> 16) & 255, a);
+      for (; x < xe; x++) over(p + x, c & 255, (c >> 8) & 255, (c >> 16) & 255, a);
     }
   }
 }
-
-/* row ry of a packed glyph (Glyph.packed), its left at gx, onto the band's row p: the row's ops, n + 1 bytes as they
- * are (an op n under 128) or the next byte n - 127 times (from 128 up); where the letter covers a pixel fully, the
- * pixel is its colour whatever the outline */
-static inline void paint_glyph_row(const Glyph *g, const uint8_t *bits, int ry, int gx, uint16_t *p, uint16_t c,
-                                   uint16_t oc) {
-  const uint8_t *rows = bits + g->off, *ops = rows + 2 * (g->h + 1);
-  const uint8_t *q = ops + (rows[2 * ry] | rows[2 * ry + 1] << 8), *end = ops + (rows[2 * ry + 2] | rows[2 * ry + 3] << 8);
-  for (int x = gx; q < end;) {
-    int op = *q++, n = (op & 127) + 1;
-    if (op & 128) {
-      uint8_t b = *q++;
-      int a = x > 0 ? x : 0, z = x + n < SCREEN_W ? x + n : SCREEN_W;
-      x += n;
-      if (b >> 4 == 15)
-        for (; a < z; a++) p[a] = c;
-      else if (b)
-        for (; a < z; a++) {
-          if (b & 15) blend(p + a, oc, (b & 15) * 17u);
-          if (b >> 4) blend(p + a, c, (b >> 4) * 17u);
-        }
-      continue;
-    }
-    for (; n; n--, x++) {
-      uint8_t b = *q++;
-      if (!b || (unsigned)x >= SCREEN_W) continue;
-      if (b >> 4 == 15) p[x] = c;
-      else {
-        if (b & 15) blend(p + x, oc, (b & 15) * 17u);
-        if (b >> 4) blend(p + x, c, (b >> 4) * 17u);
-      }
-    }
-  }
+__attribute__((noinline)) static void paint_blit(const Cmd *k, int y0, int y1) {
+  int b = img_bits(k->blit.im);
+  if (b == 2) blit_rows(k, y0, y1, 2);
+  else blit_rows(k, y0, y1, b);
 }
 
 /* row v of a tiled picture (the menus'), the whole of it (see-through around a crop), as colour indices */
@@ -554,7 +573,7 @@ __attribute__((noinline)) static void paint_image_tiled(const Cmd *k, int y0, in
   const uint32_t *pal = img_pal(im);
   const uint8_t *px = img_px(im);
   int w = im->w, h = im->h;
-  int32_t umax = (w - 1) << 16, vmax = (h - 1) << 16;
+  int32_t umax = (w - 1) << 16, vmax = (h - 1) << 16, edge = 0x7FFF;   /* (clamp16) */
   uint32_t ga = k->alpha;
   bool level = !k->image.ub && !k->image.va;
   uint8_t rows[2][SCREEN_W];
@@ -562,23 +581,22 @@ __attribute__((noinline)) static void paint_image_tiled(const Cmd *k, int y0, in
   for (int y = y0; y < y1; y++) {
     int32_t ur = k->image.u0 + k->image.ub * y, vr = k->image.v0 + k->image.vb * y;
     int x0 = k->x0, x1 = k->x1;
-    span(ur, k->image.ua, 0, umax, &x0, &x1);
-    span(vr, k->image.va, 0, vmax, &x0, &x1);
+    span(ur, k->image.ua, -edge, umax + edge, &x0, &x1);
+    span(vr, k->image.va, -edge, vmax + edge, &x0, &x1);
     if (x0 >= x1) continue;
     int32_t u = ur + k->image.ua * x0, v = vr + k->image.va * x0;
     uint16_t *p = band + (y - by0) * SCREEN_W + x0;
     if (!level) {
       for (int x = x0; x < x1; x++, p++, u += k->image.ua, v += k->image.va) {
-        int iu = u >> 16, iv = v >> 16;
-        if ((unsigned)iu > (unsigned)(w - 1) || (unsigned)iv > (unsigned)(h - 1)) continue;   /* (rounding at the ends) */
-        int iu1 = iu < w - 1 ? iu + 1 : iu, iv1 = iv < h - 1 ? iv + 1 : iv;
+        int32_t cu = clamp16(u, umax), cv = clamp16(v, vmax);
+        int iu = cu >> 16, iv = cv >> 16, iu1 = iu < w - 1 ? iu + 1 : iu, iv1 = iv < h - 1 ? iv + 1 : iv;
         mix4(p, pal[img_tile_index(im, px, iu, iv)], pal[img_tile_index(im, px, iu1, iv)],
-             pal[img_tile_index(im, px, iu, iv1)], pal[img_tile_index(im, px, iu1, iv1)], u, v, ga);
+             pal[img_tile_index(im, px, iu, iv1)], pal[img_tile_index(im, px, iu1, iv1)], cu, cv, ga);
       }
       continue;
     }
-    int iv = v >> 16, iv1 = iv < h - 1 ? iv + 1 : iv;   /* (v the same along the row) */
-    if ((unsigned)iv > (unsigned)(h - 1)) continue;
+    v = clamp16(v, vmax);   /* (the same along the row) */
+    int iv = v >> 16, iv1 = iv < h - 1 ? iv + 1 : iv;
     const uint8_t *r0 = NULL, *r1 = NULL;
     for (int s = 0; s < 2; s++) {
       if (have[s] == iv) r0 = rows[s];
@@ -594,12 +612,7 @@ __attribute__((noinline)) static void paint_image_tiled(const Cmd *k, int y0, in
       tiled_row(im, have[s] = iv1, rows[s]);
       r1 = rows[s];
     }
-    for (int x = x0; x < x1; x++, p++, u += k->image.ua) {
-      int iu = u >> 16;
-      if ((unsigned)iu > (unsigned)(w - 1)) continue;   /* (rounding at the ends) */
-      int iu1 = iu < w - 1 ? iu + 1 : iu;
-      mix4(p, pal[r0[iu]], pal[r0[iu1]], pal[r1[iu]], pal[r1[iu1]], u, v, ga);
-    }
+    level_row(p, x1 - x0, u, k->image.ua, umax, r0, r1, 3, pal, (uint32_t)(v >> 12) & 15, ga);
   }
 }
 
@@ -639,32 +652,33 @@ __attribute__((noinline)) static void paint_blit_tiled(const Cmd *k, int y0, int
   }
 }
 
+/* text: each glyph's pixels (res.h: 1 half the outline, 2 the outline, 3 the letter), font_scale times as big */
 __attribute__((noinline)) static void paint_text(const Cmd *k, int y0, int y1) {
   const Font *f = font(k->text.font);
   const Glyph *gl = font_glyphs(f);
   const uint8_t *bits = font_bits(f);
-  int pen = k->text.x;
-  for (const char *s = k->text.s; *s; s++) {
-    int c = (uint8_t)*s - f->first;
-    if (c < 0 || c >= f->count) continue;
-    const Glyph *g = &gl[c];
-    int gx = pen + g->x, gy = k->text.y + g->y;
-    pen += g->adv;
-    int ya = gy > y0 ? gy : y0, yb = gy + g->h < y1 ? gy + g->h : y1;
+  int s = font_scale(k->text.font), pen = k->text.x;
+  uint16_t c = k->text.c, oc = k->text.oc;
+  for (const char *t = k->text.s; *t; t++) {
+    int ci = (uint8_t)*t - f->first;
+    if (ci < 0 || ci >= f->count) continue;
+    const Glyph *g = &gl[ci];
+    int gx = pen + g->x * s, gy = k->text.y + g->y * s, gw = g->w;
+    pen += g->adv * s;
+    int ya = gy > y0 ? gy : y0, yb = gy + g->h * s < y1 ? gy + g->h * s : y1;
+    const uint8_t *bm = bits + g->off;
     for (int y = ya; y < yb; y++) {
-      if (g->packed) {
-        paint_glyph_row(g, bits, y - gy, gx, band + (y - by0) * SCREEN_W, k->text.c, k->text.oc);
-        continue;
-      }
-      const uint8_t *row = bits + g->off + (y - gy) * g->w;
       uint16_t *p = band + (y - by0) * SCREEN_W;
-      for (int i = 0; i < g->w; i++) {
-        int x = gx + i;
-        if ((unsigned)x >= SCREEN_W) continue;
-        uint8_t b = row[i];
-        if (!b) continue;
-        if (b & 15) blend(p + x, k->text.oc, (b & 15) * 17u);
-        if (b >> 4) blend(p + x, k->text.c, (b >> 4) * 17u);
+      unsigned pos = (unsigned)((y - gy) / s * gw);
+      for (int i = 0, x = gx; i < gw; i++, pos++, x += s) {
+        unsigned v = bm[pos >> 2] >> (6 - 2 * (pos & 3)) & 3;
+        if (!v) continue;
+        for (int j = x; j < x + s; j++) {
+          if ((unsigned)j >= SCREEN_W) continue;
+          if (v == 3) p[j] = c;
+          else if (v == 2) p[j] = oc;
+          else blend(p + j, oc, 128);
+        }
       }
     }
   }
@@ -775,38 +789,55 @@ __attribute__((noinline)) static void paint_tube(const Cmd *k, int y0, int y1) {
 #endif
 
 /* The ground: rock or soil under the surface line (and over the ceiling's), then the surface strip along it. */
+/* (a picture of the ground: a square of 128 >> sh pixels, each drawn 1 << sh wide and high) */
+/* the ground's picture (a square of 128 >> gshift pixels, 32 x 32 at most, each drawn 1 << gshift wide and high) in
+ * RGB565, worked out once for a stage: its pixels are then copied straight */
+static uint16_t gcache[32 * 32];
+static const Img *gcache_of;
+static int gshift, gside;
+
+static void ground_cache(const Img *gi) {
+  if (gcache_of == gi) return;
+  gshift = 2, gside = 32;
+  while (gside > gi->w && gshift < 7) gside >>= 1, gshift++;
+  const uint16_t *pal = img_pal565(gi);
+  const uint8_t *px = img_px(gi);
+  for (int v = 0; v < gside; v++)
+    for (int u = 0; u < gside; u++)
+      gcache[v * gside + u] = pal[img_texel(px + v * img_stride(gi, gi->w), (unsigned)u, img_bits(gi))];
+  gcache_of = gi;
+}
+
 __attribute__((noinline)) static void paint_ground(int y0, int y1) {
   const Ground *g = &gfx_ground;
-  const Img *gi = img(g->ground), *ci = img(g->cground);
-  const uint16_t *gpal = img_pal565(gi), *cpal = img_pal565(ci);
-  const uint8_t *gpx = img_px(gi), *cpx = img_px(ci);
+  ground_cache(img(g->ground));   /* (the ceiling's ground is the same picture: Ground) */
+  if (y1 > g->bottom) y1 = g->bottom;
   /* each row's line of the ground's picture, then column by column only the rows under the line (over the
    * ceiling's) */
-  const uint8_t *grow[GFX_BAND], *crow[GFX_BAND];
-  for (int y = y0; y < y1; y++) {
-    int32_t v = g->gv0 + g->gdv * y;
-    grow[y - y0] = gpx + ((v >> 16) & 127) * 128, crow[y - y0] = cpx + ((v >> 16) & 127) * 128;
-  }
+  const uint16_t *grow[GFX_BAND];
+  for (int y = y0; y < y1; y++) grow[y - y0] = gcache + (((g->gv0 + g->gdv * y) >> 16 & 127) >> gshift) * gside;
   for (int x = 0; x < SCREEN_W; x++) {
-    int u = g->gu[x];
+    unsigned u = (unsigned)g->gu[x] >> gshift;
     int ys = (g->floor[x] + 3) >> 3;   /* the first row whose centre is under the line */
     if (ys < y0) ys = y0;
     uint16_t *p = band + (ys - by0) * SCREEN_W + x;
-    for (int y = ys; y < y1; y++, p += SCREEN_W) *p = gpal[grow[y - y0][u]];
+    for (int y = ys; y < y1; y++, p += SCREEN_W) *p = grow[y - y0][u];
     if (g->ceiling) {
       int ye = ((g->ceil[x] - 4) >> 3) + 1;   /* past the last row whose centre is over the ceiling's line */
       if (ye > y1) ye = y1;
       p = band + (y0 - by0) * SCREEN_W + x;
-      for (int y = y0; y < ye; y++, p += SCREEN_W) *p = cpal[crow[y - y0][u]];
+      for (int y = y0; y < ye; y++, p += SCREEN_W) *p = grow[y - y0][u];
     }
   }
   /* the strips: 16 rows of picture over above + below rows of the screen */
   const Img *si = img(g->surf), *cs = img(g->csurf);
   const uint32_t *spal = img_pal(si), *cspal = img_pal(cs);
   const uint8_t *spx = img_px(si), *cspx = img_px(cs);
-  int span8 = (g->above + g->below) * 8, sh = si->h;
+  int span8 = (g->above + g->below) * 8, sh = si->h, sb = img_bits(si), csb = img_bits(cs);
+  unsigned sst = img_stride(si, si->w), csst = img_stride(cs, cs->w);
   if (span8 <= 0) return;
   for (int x = 0; x < SCREEN_W; x++) {
+    unsigned su = g->su[x] * si->w >> 8, csu = g->su[x] * cs->w >> 8;   /* (the strips' pictures are 256 wide or less) */
     for (int pass = 0; pass < 1 + g->ceiling; pass++) {
       int line = pass ? g->ceil[x] : g->floor[x];
       int top8 = pass ? line - g->below * 8 : line - g->above * 8;   /* (the ceiling's strip hangs flipped) */
@@ -818,7 +849,7 @@ __attribute__((noinline)) static void paint_ground(int y0, int y1) {
         if (t < 0 || t >= sh << 4) continue;
         int row = t >> 4;
         if (pass) row = sh - 1 - row;
-        uint32_t c = pass ? cspal[cspx[row * cs->w + g->su[x]]] : spal[spx[row * si->w + g->su[x]]];
+        uint32_t c = pass ? cspal[img_texel(cspx + row * csst, csu, csb)] : spal[img_texel(spx + row * sst, su, sb)];
         uint32_t a = c >> 24;
         if (a < 3) continue;
         over(band + (y - by0) * SCREEN_W + x, c & 255, (c >> 8) & 255, (c >> 16) & 255, a);
@@ -833,7 +864,9 @@ __attribute__((noinline)) static void paint_liquid(int y0, int y1) {
   const Img *li = img(g->lpic);
   const uint16_t *pal = img_pal565(li);
   const uint8_t *px = img_px(li);
-  int h = li->h, w = li->w;
+  int h = li->h, w = li->w, b = img_bits(li);
+  unsigned st = img_stride(li, li->w);
+  if (y1 > g->bottom) y1 = g->bottom;
   for (int x = 0; x < SCREEN_W; x++) {
     int top8 = g->liquid[x];
     if (top8 >= g->floor[x]) continue;
@@ -845,7 +878,7 @@ __attribute__((noinline)) static void paint_liquid(int y0, int y1) {
       int32_t v = (int32_t)((int64_t)(y * 8 + 4 - top8) * g->ldv >> 3) >> 16;
       if (v >= h) v = h - 1;
       if (v < 0) v = 0;
-      band[(y - by0) * SCREEN_W + x] = pal[px[v * w + u]];
+      band[(y - by0) * SCREEN_W + x] = pal[img_texel(px + v * st, (unsigned)u, b)];
     }
   }
 }
@@ -869,7 +902,6 @@ void gfx_end(void) {
           break;
         case C_BLIT:
           if (k->blit.im->flags & IMG_TILED) paint_blit_tiled(k, y0, y1);
-          else if (k->blit.im->flags & IMG_CROPPED) paint_blit_cropped(k, y0, y1);
           else paint_blit(k, y0, y1);
           break;
         case C_TEXT: paint_text(k, y0, y1); break;

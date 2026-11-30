@@ -20,8 +20,9 @@
 #include "stage.h"
 #include "vehicle.h"
 
-#ifndef HOST
-/* (no C++ runtime on the calculator: the few things Box2D's classes refer to; nothing is deleted) */
+#if !defined HOST && !defined NP_MODULE
+/* (no C++ runtime on the calculator: the few things Box2D's classes refer to; nothing is deleted. NumPlay's module
+ * has the launcher's) */
 void operator delete(void *) noexcept {}
 void operator delete(void *, unsigned int) noexcept {}
 extern "C" void __cxa_pure_virtual(void) {

@@ -15,7 +15,6 @@ enum { UP_ENGINE, UP_SUSPENSION, UP_TIRES, UP_AWD, UP_AIR, UP_DOWNFORCE, UP_FUEL
 typedef struct {
   const char *name, *about;
   uint32_t price;
-  uint8_t icon;
   uint8_t up[4], max[4];       /* its four upgrades and their last levels */
   uint16_t cost[4];            /* level L costs cost x L x L coins */
 } VehDef;

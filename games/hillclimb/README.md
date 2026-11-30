@@ -103,6 +103,12 @@
 * **13 vehicles and 13 stages, as in version 1.10.2.** The game kept growing after that, to 44 vehicles and about as many stages. Those are left out: their code is only in builds without symbols, so how they drive can't be read from it, and the wiki has their prices and upgrades but not their physics. The Moonlander and the Onewheeler are in 1.10.2's code, but weren't on sale yet, so they're left out too.
 * **Upgrades as in the game.** The Monster Truck, Quad Bike, Race Car, Rally Car, Dune Buggy and Tank now have the game's last levels and prices. An old save with an upgrade past its new last level is lowered to it, and the coins paid for the levels taken off come back.
 * **The Tractor's soft tire** is the game's 16 balls on springs, but it is drawn as a round tire that grows and shrinks with them rather than bending.
+* **Small enough to sit in NumPlay:** about 170 KB as NumPlay's module (`make module`). Its pictures are kept at half
+  their size or less and in 16 colours or fewer (`tools/shrink.py`), so they look a little more pixelated; the garage
+  and the title draw the vehicle itself from its parts, with Bill (and the bus' passengers) in it, and the stage cards
+  are drawn from each stage's own sky, ground and surface. The large texts are the small fonts drawn twice as big.
+* **Easy on the battery:** 60 steps of physics a second, drawn 30 times a second at most, and the menus only when
+  something on them changes; the rest of the time the calculator sleeps.
 * **Lava only burns fuel.** As in the game, mud and lava never count as touching Bill's head: only the ground under them does.
 
 ## Credits
@@ -111,6 +117,6 @@
 
 The physics is **Box2D 2.2.1** by Erin Catto (zlib license, [src/box2d/License.txt](src/box2d/License.txt)), the version the game is built with, cut down to the parts the game uses. The files changed to fit the calculator say so at their top.
 
-`tools/fetch.py` gathers the wiki's pictures, the game's 1.10.2 Android package for the pictures the wiki lacks, and the font, and `tools/pack.py` turns them into `src/data.bin` (committed, so building needs no network).
+`tools/fetch.py` gathers the wiki's pictures, the game's 1.10.2 Android package for the pictures the wiki lacks, and the font, and `tools/pack.py` turns them into `src/data.bin` (committed, so building needs no network), made small by `tools/shrink.py`.
 
 Build: `make` (needs `arm-none-eabi-gcc` and `arm-none-eabi-g++`, and Node.js for nwlink). `make test` plays it on a computer with the sanitizers (tests/check.py).

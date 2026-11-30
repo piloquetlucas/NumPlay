@@ -24,7 +24,7 @@ typedef struct {
   uint32_t price;
   float gravity, friction;      /* the game's: g (m/s2), the ground's friction */
   float coin_mult, coin_off;    /* a coin chunk at x is worth x * coin_mult; coins' rows from coin_off */
-  uint8_t sky, surf, ground, csurf, icon, particle;
+  uint8_t sky, surf, ground, csurf, particle;
   uint8_t ceiling;              /* a cave: a ceiling all along */
   uint8_t feature, clouds, stars;
   uint8_t bridges;              /* rope bridges */

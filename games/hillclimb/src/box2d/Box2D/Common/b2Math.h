@@ -1,3 +1,5 @@
+/* Altered for NumPlay's Hill Climb Racing (NumWorks calculator): b2Vec2's constructor constexpr, so b2Vec2_zero needs
+ * no static constructor (NumPlay runs none) */
 /*
 * Copyright (c) 2006-2009 Erin Catto http://www.box2d.org
 *
@@ -67,7 +69,7 @@ struct b2Vec2
 	b2Vec2() {}
 
 	/// Construct using coordinates.
-	b2Vec2(float32 x, float32 y) : x(x), y(y) {}
+	constexpr b2Vec2(float32 x, float32 y) : x(x), y(y) {}
 
 	/// Set this vector to all zeros.
 	void SetZero() { x = 0.0f; y = 0.0f; }

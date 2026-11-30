@@ -1,13 +1,13 @@
 /* The run being driven, by the game's rules (its GameLayer and GameContentLayer): pedals, fuel, coins, flips, air
  * time, levels, the end; the camera and the picture of it all. */
 #include <math.h>
-#include <stdio.h>
 #include <string.h>
 #include "art.h"
 #include "game.h"
 #include "gfx.h"
 
 Run run;
+static int posed = -1;   /* the vehicle run.car holds, posed for the menus (-1: none, or a run's) */
 
 #define SX 124      /* where the camera's point is on the screen */
 #define SY 138
@@ -25,7 +25,7 @@ static void popup_later(const char *text, uint32_t value, int big, int wait) {
       break;
     }
   Popup *p = &run.pop[slot];
-  snprintf(p->text, sizeof p->text, "%s", text);
+  fmt(p->text, sizeof p->text, "%s", text);
   p->value = value, p->t = 0, p->big = (uint8_t)big, p->seq = ++run.pop_seq, p->wait = (uint8_t)wait;
 }
 static void popup(const char *text, uint32_t value, int big) { popup_later(text, value, big, 0); }
@@ -35,7 +35,7 @@ static void popup_update(const char *text, uint32_t value, int big) {
   for (int i = 0; i < NPOPUPS; i++)
     if (run.pop[i].text[0] && (!strcmp(run.pop[i].text, "AIR TIME") || !strcmp(run.pop[i].text, "BIG AIR TIME") ||
                                !strcmp(run.pop[i].text, "INSANE AIR TIME"))) {
-      snprintf(run.pop[i].text, sizeof run.pop[i].text, "%s", text);
+      fmt(run.pop[i].text, sizeof run.pop[i].text, "%s", text);
       run.pop[i].value = value, run.pop[i].big = (uint8_t)big;
       if (run.pop[i].t > 8) run.pop[i].t = 8;
       return;
@@ -59,6 +59,7 @@ static float rndf(void) {
 /* ------------------------------------------------------------------ the run */
 void run_start(int vehicle, int stg) {
   memset(&run, 0, sizeof run);
+  posed = -1;
   stage_set(stg);
   stage_trees_reset();
   run.vehicle = vehicle, run.stage = stg;
@@ -72,7 +73,7 @@ void run_start(int vehicle, int stg) {
   /* the stage's level goes on from the last run (StageInfo's level), and the run opens with its goal */
   run.level = sv.stage_level[stg];
   char t[32];
-  snprintf(t, sizeof t, "LEVEL %d: REACH %um", run.level + 1, (unsigned)stage_level_goal(run.level));
+  fmt(t, sizeof t, "LEVEL %d: REACH %um", run.level + 1, (unsigned)stage_level_goal(run.level));
   popup(t, 0, 0);
 }
 
@@ -201,12 +202,12 @@ void run_frame(uint32_t keys) {
     run.bonus += r;
     run.levels_done++;
     char t[32];
-    snprintf(t, sizeof t, "LEVEL %d COMPLETE", run.level + 1);
+    fmt(t, sizeof t, "LEVEL %d COMPLETE", run.level + 1);
     popup(t, 0, 1);
     popup_later("LEVEL BONUS", r, 1, 60);   /* (the game's: a second later, then the next goal) */
     run.level++;
     sv.stage_level[run.stage] = (uint8_t)run.level;
-    snprintf(t, sizeof t, "LEVEL %d: REACH %um", run.level + 1, (unsigned)stage_level_goal(run.level));
+    fmt(t, sizeof t, "LEVEL %d: REACH %um", run.level + 1, (unsigned)stage_level_goal(run.level));
     popup_later(t, 0, 0, 120);
   }
   if (!run.over) {
@@ -259,19 +260,26 @@ static float wld_x(float sx) { return run.cam_x + (sx - SX) / run.cam_s; }
 static uint16_t sky_rows[SCREEN_H];
 static int sky_of = -1;
 
-static void make_sky(void) {
-  const Img *im = img(stage->sky);
+/* a sky's colours over n rows */
+static void sky_into(int id, int n) {
+  const Img *im = img(id);
   const uint32_t *pal = img_pal(im);
   const uint8_t *px = img_px(im);
-  for (int y = 0; y < SCREEN_H; y++) {
-    float t = (float)y * (float)(im->h - 1) / (SCREEN_H - 1);
+  int bits = img_bits(im);
+  unsigned st = img_stride(im, 1);
+  for (int y = 0; y < n; y++) {
+    float t = (float)y * (float)(im->h - 1) / (float)(n - 1);
     int i = (int)t;
     float f = t - (float)i;
-    uint32_t a = pal[px[i]], b = pal[px[i + 1 < im->h ? i + 1 : i]];
+    uint32_t a = pal[img_texel(px + i * st, 0, bits)], b = pal[img_texel(px + (i + 1 < im->h ? i + 1 : i) * st, 0, bits)];
     int r = (int)((a & 255) * (1 - f) + (b & 255) * f), g = (int)((a >> 8 & 255) * (1 - f) + (b >> 8 & 255) * f),
         bl = (int)((a >> 16 & 255) * (1 - f) + (b >> 16 & 255) * f);
     sky_rows[y] = rgb565((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)bl);
   }
+}
+
+static void make_sky(void) {
+  sky_into(stage->sky, SCREEN_H);
   sky_of = run.stage;
 }
 
@@ -287,7 +295,12 @@ static uint32_t hash2(uint32_t a) {
 static void draw_sky(void) {
   if (sky_of != run.stage) make_sky();
   if (run.stage == ST_ALIEN) gfx_vgrad(0, 0, SCREEN_W, SCREEN_H, 0x0B2A22, 0x5A8A5E);   /* (a green night) */
-  else gfx_rows(sky_rows, 0, SCREEN_H);
+  else {   /* (down to the lowest point of the ground's line: under it, the ground covers every row) */
+    int low = 0;
+    for (int x = 0; x < SCREEN_W; x++)
+      if (gfx_ground.floor[x] > low) low = gfx_ground.floor[x];
+    gfx_rows(sky_rows, 0, 0, SCREEN_W, low / 8 + 2 < SCREEN_H ? low / 8 + 2 : SCREEN_H);
+  }
   if (stage->stars) {   /* the Moon's and the alien planet's night: stars, and the Earth or a planet */
     for (uint32_t i = 0; i < 46; i++) {
       uint32_t h = hash2(i * 77 + (uint32_t)run.stage);
@@ -314,16 +327,18 @@ static void draw_sky(void) {
       uint32_t h = hash2((uint32_t)k * 31u + 7u);
       float x = (float)k * 130.0f - base + (float)(h % 60) + 20;
       float y = 18 + (float)(h >> 8 & 31) - (run.cam_y - 2) * 0.6f;
-      gfx_image(IMG_CLOUD, x, y, 1, 0, 255);
+      gfx_image_px(IMG_CLOUD, x, y, 255);
     }
   }
 }
 
-static void draw_ground(void) {
+/* the ground's line and pictures (gfx_ground), for draw_sky and then gfx_ground_draw */
+static void ground_line(void) {
   Ground *g = &gfx_ground;
   float s = run.cam_s;
-  g->surf = stage->surf, g->ground = stage->ground, g->csurf = stage->csurf, g->cground = stage->ground;
+  g->surf = stage->surf, g->ground = stage->ground, g->csurf = stage->csurf;
   g->ceiling = stage->ceiling != 0;
+  g->bottom = SCREEN_H;
   /* one sample every 2 columns, in between halfway */
   float fl[SCREEN_W / 2 + 2], ce[SCREEN_W / 2 + 2];
   for (int i = 0; i <= SCREEN_W / 2 + 1; i++) {
@@ -346,7 +361,6 @@ static void draw_ground(void) {
   g->gv0 = (int32_t)(-top * 32.0f * 65536.0f);
   g->gdv = (int32_t)(32.0f / s * 65536.0f);
   g->above = (int16_t)(0.26f * s + 0.5f), g->below = (int16_t)(0.26f * s + 0.5f);
-  gfx_ground_draw();
 }
 
 static void draw_icicles(void) {
@@ -593,7 +607,7 @@ static void draw_particles(void) {
 /* ------------------------------------------------------------------ the dashboard */
 void format_number(char *out, uint32_t n) {
   char t[16];
-  int k = snprintf(t, sizeof t, "%lu", (unsigned long)n), j = 0;
+  int k = fmt(t, sizeof t, "%u", (unsigned)n), j = 0;
   for (int i = 0; i < k; i++) {
     out[j++] = t[i];
     if ((k - 1 - i) % 3 == 0 && i < k - 1) out[j++] = ',';
@@ -605,7 +619,7 @@ void draw_coins_counter(int x, int y, uint32_t n, int align) {
   format_number(t, n);
   int w = gfx_text_width(FONT_M, t) + 22;
   int x0 = align == 2 ? x - w : align == 1 ? x - w / 2 : x;
-  gfx_image(IMG_COIN_ICON, (float)x0 + 8, (float)y - 5, 1, 0, 255);
+  gfx_image_px(IMG_COIN_ICON, (float)x0 + 8, (float)y - 5, 255);
   gfx_text(FONT_M, x0 + 20, y, t, rgb565(0xFFE14A), C_BLACK, 0);
 }
 
@@ -620,30 +634,30 @@ static void draw_hud(void) {
   char t[40];
   /* fuel: the can, then the gauge */
   float f = run.fuel / 100;
-  gfx_image(IMG_FUEL_ICON, 14, 13, 1, 0, 255);
+  gfx_image_px(IMG_FUEL_ICON, 14, 13, 255);
   gfx_rrect(26, 7, 64, 12, 3, C_BLACK, 200);
   uint32_t col = f > 0.5f ? 0x5BE33A : f > 0.25f ? 0xF2C230 : 0xE8392E;
   int fw = (int)(60 * f + 0.5f);
   if (fw > 0) gfx_rrect(28, 9, fw, 8, 2, rgb565(col), 255);
-  if (f < 0.25f && !run.over && (run.frame / 20) % 2) gfx_image(IMG_FUEL_LOW, 160, 96, 1, 0, 230);
+  if (f < 0.25f && !run.over && (run.frame / 20) % 2) gfx_image_px(IMG_FUEL_LOW, 160, 96, 230);
   draw_coins_counter(8, 38, run_total(), 0);
   /* distance and the level */
-  snprintf(t, sizeof t, "%dm", (int)run.dist);
+  fmt(t, sizeof t, "%dm", (int)run.dist);
   gfx_text(FONT_L, 160, 24, t, C_WHITE, C_BLACK, 1);
   float l0 = run.level ? (float)stage_level_goal(run.level - 1) : 0, l1 = (float)stage_level_goal(run.level);
   float p = (run.dist - l0) / (l1 - l0);
   gfx_rrect(122, 30, 76, 6, 3, C_BLACK, 170);
   if (p > 0) gfx_rrect(123, 31, (int)(74 * (p > 1 ? 1 : p)), 4, 2, rgb565(0xFFC21A), 255);
-  snprintf(t, sizeof t, "LEVEL %d", run.level + 1);
+  fmt(t, sizeof t, "LEVEL %d", run.level + 1);
   gfx_text(FONT_S, 160, 46, t, C_WHITE, C_BLACK, 1);
   if (run.best > 1) {
-    snprintf(t, sizeof t, "BEST %dm", (int)run.best);
+    fmt(t, sizeof t, "BEST %dm", (int)run.best);
     gfx_text(FONT_S, 312, 14, t, rgb565(0xDDE6EE), C_BLACK, 2);
   }
   /* the meters and the pedals */
   int pb = run.brake > 0.5f ? IMG_PEDAL_BRAKE_DOWN : IMG_PEDAL_BRAKE, pg = run.gas > 0.5f ? IMG_PEDAL_GAS_DOWN : IMG_PEDAL_GAS;
-  gfx_image(pb, 23, 218, 1, 0, 255);
-  gfx_image(pg, 297, 218, 1, 0, 255);
+  gfx_image_px(pb, 23, 218, 255);
+  gfx_image_px(pg, 297, 218, 255);
   /* (each vehicle's own scale: PlayerCar*::getEngineRev, getTurboPressure) */
   float rk, rb, tk;
   car_meters(run.vehicle, &rk, &rb, &tk);
@@ -651,7 +665,7 @@ static void draw_hud(void) {
   float boost = needle(c->turbo * tk, 87);
   for (int m = 0; m < 2; m++) {
     float mx = m ? 186 : 134, my = 216;
-    gfx_image(m ? IMG_METER_RPM : IMG_METER_BOOST, mx, my, 1, 0, 255);
+    gfx_image_px(m ? IMG_METER_RPM : IMG_METER_BOOST, mx, my, 255);
     gfx_image(IMG_NEEDLE, mx, my, 1, m ? rpm : boost, 255);
   }
   /* what was just earned, in the order it came, one under the other */
@@ -668,9 +682,9 @@ static void draw_hud(void) {
     char v[16];
     if (q->value) {
       format_number(v, q->value);
-      snprintf(t, sizeof t, "%s +%s", q->text, v);
+      fmt(t, sizeof t, "%s +%s", q->text, v);
     } else {
-      snprintf(t, sizeof t, "%s", q->text);
+      fmt(t, sizeof t, "%s", q->text);
     }
     int f = q->big && gfx_text_width(FONT_L, t) <= 300 ? FONT_L : FONT_M;
     y += f == FONT_L ? 22 : 15;   /* (down to its baseline) */
@@ -704,9 +718,40 @@ static void draw_pits(void) {
   gfx_liquid_draw();
 }
 
+/* ------------------------------------------------------------------ the menus' pictures */
+void run_show_vehicle(int v, float x, float y, float s) {
+  if (posed != v) {   /* (as a run starts it: on its wheels, Bill in his seat, before the first step) */
+    stage_set(sv.stage);
+    car_init(&run.car, v, sv.level[v]);
+    car_free();
+    posed = v;
+  }
+  run.vehicle = v, run.cam_s = s;
+  run.cam_x = run.car.ch.x - (x - SX) / s, run.cam_y = run.car.ch.y + (y - SY) / s;
+  draw_car();
+}
+
+void run_show_stage(int st, int x0, int y0, int w, int h) {
+  const Stage *sg = &stages[st];
+  sky_into(sg->sky, h);
+  sky_of = -1;
+  gfx_rows(sky_rows, x0, y0, x0 + w, y0 + h);
+  /* its ground under a hill, its surface along it */
+  Ground *g = &gfx_ground;
+  g->surf = sg->surf, g->ground = sg->ground, g->csurf = sg->csurf, g->ceiling = false;
+  g->bottom = (int16_t)(y0 + h), g->above = g->below = 6, g->gv0 = 0, g->gdv = 1 << 16;
+  for (int x = 0; x < SCREEN_W; x++) {
+    float t = (float)(x - x0) / (float)w;
+    g->floor[x] = x < x0 || x >= x0 + w ? 32000 : (int16_t)(8 * (y0 + h * (0.6f - 0.16f * sinf(t * 5.0f + (float)st))));
+    g->su[x] = (uint8_t)(2 * x), g->gu[x] = (uint8_t)(x & 127);
+  }
+  gfx_ground_draw();
+}
+
 void run_draw(bool hud) {
+  ground_line();
   draw_sky();
-  draw_ground();
+  gfx_ground_draw();
   draw_icicles();
   draw_bridges();
   draw_trees();

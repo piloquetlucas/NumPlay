@@ -1,6 +1,6 @@
 /* The menus: the title, how to drive, the garage (vehicles and their upgrades) and the stages. */
-#include <stdio.h>
 #include <string.h>
+#include "art.h"
 #include "game.h"
 #include "gfx.h"
 
@@ -127,6 +127,14 @@ void menu_frame(uint32_t keys, uint32_t pressed) {
   }
 }
 
+/* what the menus show (game_look): what was chosen, the coins, and the blinking and moving bits */
+uint32_t menu_look(void) {
+  uint32_t h = look_mix(look_mix((uint32_t)shown, (uint32_t)(row | up_sel << 2 | ask << 4)), sv.coins);
+  h = look_mix(look_mix(h, sv.vehicles | (uint32_t)sv.stages << 16), (uint32_t)(flash > 0) | (uint32_t)bought << 1);
+  h = look_mix(h, sv.level[shown % NVEHICLES][up_sel] | (uint32_t)sv.seen_help << 8);
+  return g_mode == MODE_TITLE || g_mode == MODE_HELP ? look_mix(h, (uint32_t)(t / 25 % 2)) : h;   /* (blinking) */
+}
+
 /* ------------------------------------------------------------------ drawing */
 static void backdrop(const char *title) {
   gfx_image_box(IMG_MENU_BG, 0, 0, SCREEN_W, SCREEN_H, 255);
@@ -138,9 +146,17 @@ static void backdrop(const char *title) {
   draw_coins_counter(312, 22, sv.coins, 2);
 }
 
+/* a picture's colour at (u, v), as RGB565 */
+static uint16_t pic_color(int id, unsigned u, unsigned v) {
+  const Img *im = img(id);
+  uint32_t c = img_pal(im)[img_texel(img_px(im) + v * img_stride(im, im->w), u, img_bits(im))];
+  return rgb565((c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255));
+}
+
 /* the strip over a picker: every vehicle or stage small, in order, the one on show in a bright frame, the ones not
- * owned dimmed; n of them, thumbs from first_img, which id each slot is, the one on show, owned bits */
-static void strip(int n, int first_img, const uint8_t *ids, int on, uint32_t owned) {
+ * owned dimmed; n of them, vehicles (their chassis) or stages (their sky, surface and ground), which id each slot is,
+ * the one on show, owned bits */
+static void strip(int n, bool veh, const uint8_t *ids, int on, uint32_t owned) {
   int slot = 24, x0 = (SCREEN_W - n * slot) / 2, y = 43;
   gfx_fill(0, 32, SCREEN_W, 22, C_BLACK, 120);
   for (int i = 0; i < n; i++) {
@@ -150,9 +166,16 @@ static void strip(int n, int first_img, const uint8_t *ids, int on, uint32_t own
       gfx_rrect(cx - 14, y - 11, 28, 22, 5, rgb565(0xFFD21F), 255);
       gfx_rrect(cx - 11, y - 8, 22, 16, 3, rgb565(0x23262B), 255);
     }
-    const Img *im = img(first_img + id);
-    float k = 21.0f / (float)im->w < 1 ? 21.0f / (float)im->w : 1;
-    gfx_image(first_img + id, (float)cx, (float)y, k, 0, have || sel ? 255 : 80);
+    int a = have || sel ? 255 : 80;
+    if (veh) {
+      int ch = veh_art[id].chassis;
+      gfx_image(ch, (float)cx, (float)y, 21.0f / (float)img(ch)->w, 0, a);
+    } else {
+      const Stage *s = &stages[id];
+      gfx_fill(cx - 10, y - 7, 20, 8, pic_color(s->sky, 0, img(s->sky)->h / 2), a);
+      gfx_fill(cx - 10, y + 1, 20, 2, rgb565(s->surf_color), a);
+      gfx_fill(cx - 10, y + 3, 20, 5, pic_color(s->ground, 1, 1), a);
+    }
   }
 }
 
@@ -161,10 +184,9 @@ static void keys(const char *s, bool warn) {
   gfx_text(FONT_S, 160, 236, s, warn ? rgb565(0xFF5A4A) : rgb565(0xD8DEE6), C_BLACK, 1);
 }
 
-static void arrows(int y) {
-  int dx = (t / 8) % 2;
-  gfx_text(FONT_XL, 14 - dx, y, "<", C_WHITE, C_BLACK, 1);
-  gfx_text(FONT_XL, 306 + dx, y, ">", C_WHITE, C_BLACK, 1);
+static void arrows(int y) {   /* (still: the screen is drawn again only when something changes) */
+  gfx_text(FONT_XL, 14, y, "<", C_WHITE, C_BLACK, 1);
+  gfx_text(FONT_XL, 306, y, ">", C_WHITE, C_BLACK, 1);
 }
 
 static void price_tag(int x, int y, uint32_t price, bool can) {
@@ -179,7 +201,7 @@ static void ask_box(const char *what, uint32_t price) {
   char t2[48], n[20];
   gfx_fill(0, 0, SCREEN_W, SCREEN_H, C_BLACK, 140);
   gfx_rrect(56, 70, 208, 104, 10, rgb565(0x2A2D33), 245);
-  snprintf(t2, sizeof t2, "Buy %s?", what);
+  fmt(t2, sizeof t2, "Buy %s?", what);
   gfx_text(FONT_L, 160, 100, t2, C_WHITE, C_BLACK, 1);
   format_number(n, price);
   price_tag(160, 126, price, true);
@@ -193,7 +215,7 @@ static void ask_box(const char *what, uint32_t price) {
 static void title_draw(void) {
   gfx_image_box(IMG_MENU_BG, 0, 0, SCREEN_W, SCREEN_H, 255);
   gfx_image(IMG_LOGO, 160, 62, 1, 0, 255);
-  gfx_image(IMG_ICON_JEEP, 160, 146, 1.1f, 0, 255);
+  run_show_vehicle(V_JEEP, 160, 146, 32);
   if ((t / 25) % 2 == 0) gfx_text(FONT_L, 160, 212, "PRESS OK TO PLAY", C_WHITE, C_BLACK, 1);
   gfx_text(FONT_S, 6, 234, "Up: how to drive", rgb565(0xB8C0C8), C_BLACK, 0);
   gfx_text(FONT_S, 314, 234, "Back: quit", rgb565(0xB8C0C8), C_BLACK, 2);
@@ -250,13 +272,15 @@ static void garage_draw(void) {
   backdrop("VEHICLE");
   const VehDef *v = &vehicles[shown];
   bool owned = sv.vehicles >> shown & 1;
-  strip(NVEHICLES, IMG_THUMB_V0, vehicle_order, shown, sv.vehicles);
+  strip(NVEHICLES, true, vehicle_order, shown, sv.vehicles);
   char tx[48];
-  snprintf(tx, sizeof tx, "%d/%d", vehicle_index(shown) + 1, NVEHICLES);
+  fmt(tx, sizeof tx, "%d/%d", vehicle_index(shown) + 1, NVEHICLES);
   gfx_text(FONT_S, 314, 68, tx, rgb565(0xB8C0C8), C_BLACK, 2);
   /* the vehicle, on a turntable of light */
   gfx_circle(160, 106, 58, rgb565(0x5A6F80), 60);
-  gfx_image(v->icon, 160, 99, owned ? 1.0f : 0.92f, 0, owned ? 255 : 150);
+  const Img *ch = img(veh_art[shown].chassis);
+  float wide = (float)ch->w * 4 / (float)ch->ppm4, s = 150 / wide;   /* (its chassis' picture: meters) */
+  run_show_vehicle(shown, 160, 96, s < 30 ? s : 30);
   if (!owned) gfx_image(IMG_LOCK, 160, 99, 1, 0, 255);
   if (row == 0) arrows(113);
   gfx_text(FONT_L, 160, 156, v->name, row == 0 ? rgb565(0xFFE14A) : C_WHITE, C_BLACK, 1);
@@ -274,7 +298,7 @@ static void garage_draw(void) {
     int lv = sv.level[shown][u], max = v->max[u];
     gfx_rrect(x, y, 74, 64, 7, on ? rgb565(0xF2B531) : rgb565(0x2A2D33), on ? 255 : 220);
     gfx_image(upgrade_icons[v->up[u]], (float)x + 20, (float)y + 19, 0.8f, 0, 255);
-    snprintf(tx, sizeof tx, "%d/%d", lv, max);
+    fmt(tx, sizeof tx, "%d/%d", lv, max);
     gfx_text(FONT_S, x + 70, y + 13, tx, on ? C_BLACK : C_WHITE, on ? rgb565(0xF2B531) : C_BLACK, 2);
     gfx_text(FONT_S, x + 37, y + 44, upgrade_names[v->up[u]], on ? C_BLACK : C_WHITE, on ? rgb565(0xF2B531) : C_BLACK, 1);
     level_bar(x + 6, y + 47, 62, lv, max);
@@ -295,17 +319,20 @@ static void stages_draw(void) {
   backdrop("STAGE");
   const Stage *s = &stages[shown];
   bool owned = sv.stages >> shown & 1;
-  strip(NSTAGES, IMG_THUMB_S0, NULL, shown, sv.stages);
+  strip(NSTAGES, false, NULL, shown, sv.stages);
   char tx[48];
-  snprintf(tx, sizeof tx, "%d/%d", shown + 1, NSTAGES);
+  fmt(tx, sizeof tx, "%d/%d", shown + 1, NSTAGES);
   gfx_text(FONT_S, 314, 68, tx, rgb565(0xB8C0C8), C_BLACK, 2);
   gfx_rrect(50, 58, 220, 112, 10, C_BLACK, 160);
-  gfx_image_box(s->icon, 54, 62, 212, 104, 255);
-  if (!owned) gfx_image_box(IMG_STAGE_LOCKED, 54, 62, 212, 104, 210);
+  run_show_stage(shown, 54, 62, 212, 104);
+  if (!owned) {
+    gfx_fill(54, 62, 212, 104, C_BLACK, 110);
+    gfx_image(IMG_LOCK, 160, 114, 1.5f, 0, 255);
+  }
   arrows(126);
   gfx_text(FONT_L, 160, 194, s->name, rgb565(0xFFE14A), C_BLACK, 1);
   if (owned) {
-    snprintf(tx, sizeof tx, "Best with the %s: %dm", vehicles[sv.vehicle].name, sv.best[shown][sv.vehicle]);
+    fmt(tx, sizeof tx, "Best with the %s: %dm", vehicles[sv.vehicle].name, sv.best[shown][sv.vehicle]);
     gfx_text(FONT_S, 160, 213, tx, rgb565(0xC8CDD4), C_BLACK, 1);
     keys("OK: drive    Left Right: choose    Back: vehicle", false);
   } else {
