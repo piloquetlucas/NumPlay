@@ -1,7 +1,7 @@
 /* Headless host platform for automated testing.
  * Env vars: ND_FRAMES (stop after N frames), ND_SHOTS ("1,20,50" or "all"), ND_OUT (dir),
  * ND_KEYS ("RIGHT:0:120,LEFT:200:260,OK:5:6") key holds by frame range, ND_BOT (a driver, below),
- * ND_OUTCOME (print "WIN at frame N" or "LOSE at frame N"). */
+ * ND_OUTCOME (print "WIN at frame N" or "LOSE at frame N"), ND_SLOW=1 (plat_slow: drawn as on an N0110). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -304,5 +304,6 @@ static void s_checkpoint(void) {
 #endif
 
 void plat_begin(void) {}
-bool plat_slow(void) { return false; }
+/* ND_SLOW=1: as an N0110 (render_frame draws the world at half size) */
+bool plat_slow(void) { return getenv("ND_SLOW") && atoi(getenv("ND_SLOW")); }
 int plat_end(int code) { return code; }

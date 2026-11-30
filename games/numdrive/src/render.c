@@ -35,6 +35,12 @@ void render_set_buffer(uint16_t *b) { cbuf = b; }
 typedef uint32_t __attribute__((may_alias)) u32a;
 static int strip_y0, strip_y1; /* current strip rows [y0, y1) */
 static int clip_x0, clip_x1;
+/* the size the world is drawn at, and its strips' height: the screen's, or half of it each way on the slow
+ * calculators (render_frame: each pixel is then pushed as 2 x 2) */
+static uint8_t half; /* (in bss: 1 while render_frame draws at half size) */
+#define rw (SCREEN_W >> half)
+#define rh (SCREEN_H >> half)
+#define rsh (STRIP_H << half)
 /* per object, per frame: screen rows covered and part cache offset */
 typedef struct {
   int16_t ymin, ymax;
@@ -134,7 +140,7 @@ void cam_screen_to_world(float sx, float sy, vec3 *near, vec3 *far) {
 #define ZOFF 48.0f
 #define ZSCALE 512.0f
 
-static inline int iceil(float v) {
+static inline __attribute__((always_inline)) int iceil(float v) {
 #if defined(__arm__) && defined(__ARM_FP)
   /* one VCVTP instruction (FPv5); past 2^31 the result is what the old (int)v + (v > (float)(int)v) gave */
   int i = (int)__builtin_lceilf(v);
@@ -143,6 +149,15 @@ static inline int iceil(float v) {
 #else
   int i = (int)v;
   return i + (v > (float)i);
+#endif
+}
+
+/* iceil of a value within the int range (or one that may as well be clipped to it) */
+static inline __attribute__((always_inline)) int iceil_s(float v) {
+#if defined(__arm__) && defined(__ARM_FP)
+  return (int)__builtin_lceilf(v); /* (VCVTP saturates) */
+#else
+  return iceil(v);
 #endif
 }
 
@@ -210,7 +225,7 @@ static inline __attribute__((always_inline)) void raster_rows(int y0, int y1, fl
     float zs = zbase + (zx * (x0 + 0.5f) + zy * yc) * ZSCALE;
     if (zs < 0) zs = 0;
     int32_t z = (int32_t)(zs * 256.0f);
-    int row = (y - strip_y0) * SCREEN_W;
+    int row = (y - strip_y0) * rw;
     uint16_t *c = cbuf + row + x0, *ce = cbuf + row + x1;
     uint16_t *zp = zbuf + row + x0;
     int32_t zend = z + dz * (x1 - x0 - 1);
@@ -237,19 +252,11 @@ static inline __attribute__((always_inline)) void raster_rows(int y0, int y1, fl
 }
 
 /* The rows of the strip a parallelogram P0 + s*U + t*V (s, t in [0,1)) covers, from its corners' heights
- * (U and V's heights uy and vy); false when none. (Not inlined, and without fused multiply-adds: the heights
- * are rounded as they were when this was part of raster.) */
-__attribute__((noinline, optimize("fp-contract=off"))) static bool quad_rows(float Y0, float uy, float vy, int *py0,
-                                                                            int *py1) {
-  float ymin = Y0, ymax = Y0;
-  float ya = Y0 + uy, yb = Y0 + vy, yc2 = Y0 + uy + vy;
-  if (ya < ymin) ymin = ya;
-  if (ya > ymax) ymax = ya;
-  if (yb < ymin) ymin = yb;
-  if (yb > ymax) ymax = yb;
-  if (yc2 < ymin) ymin = yc2;
-  if (yc2 > ymax) ymax = yc2;
-  int y0 = iceil(ymin - 0.5f), y1 = iceil(ymax - 0.5f);
+ * (U and V's heights uy and vy); false when none. */
+static inline __attribute__((always_inline)) bool quad_rows(float Y0, float uy, float vy, int *py0, int *py1) {
+  float ymin = Y0 + fminf(uy, 0) + fminf(vy, 0), ymax = Y0 + fmaxf(uy, 0) + fmaxf(vy, 0);
+  if (ymax <= strip_y0 - 0.5f || ymin >= strip_y1 - 0.5f) return false; /* (and huge or NaN heights stay out) */
+  int y0 = iceil_s(ymin - 0.5f), y1 = iceil_s(ymax - 0.5f);
   if (y0 < strip_y0) y0 = strip_y0;
   if (y1 > strip_y1) y1 = strip_y1;
   *py0 = y0;
@@ -290,7 +297,7 @@ static bool raster_rows_fx(int y0, int y1, float X0, float Y0, const PInv *pi, f
     if (x0 >= x1) continue;
     int64_t zs = zr + dzx * x0;
     int32_t z = zs < 0 ? 0 : (int32_t)(zs >> 16);
-    int row = (y - strip_y0) * SCREEN_W;
+    int row = (y - strip_y0) * rw;
     uint16_t *c = cbuf + row + x0, *ce = cbuf + row + x1;
     uint16_t *zp = zbuf + row + x0;
     int32_t zend = z + dz * (x1 - x0 - 1);
@@ -327,16 +334,66 @@ static void raster(int y0, int y1, float X0, float Y0, const PInv *pi, float z0,
   else raster_rows(y0, y1, X0, Y0, pi, z0, zx, zy, color, false);
 }
 
+/* the depth test and fill of one row's pixels [x0, x1): z, the depth at x0 in 256ths, steps by dz */
+static inline __attribute__((always_inline)) void zspan(int row, int x0, int x1, int32_t z, int32_t dz, uint16_t color) {
+  uint16_t *c = cbuf + row, *zp = zbuf + row;
+  int32_t zend = z + dz * (x1 - x0 - 1);
+  if ((uint32_t)z < (65535u << 8) && (uint32_t)zend < (65535u << 8)) { /* (in range at both ends: in between too) */
+    for (int x = x0; x < x1; x++, z += dz) {
+      uint16_t zz = (uint16_t)(z >> 8);
+      if (zz <= zp[x]) {
+        zp[x] = zz;
+        c[x] = color;
+      }
+    }
+  } else {
+    for (int x = x0; x < x1; x++, z += dz) {
+      int32_t zz = z >> 8;
+      if (zz < 0) zz = 0;
+      if (zz > 65535) zz = 65535;
+      if ((uint16_t)zz <= zp[x]) {
+        zp[x] = (uint16_t)zz;
+        c[x] = color;
+      }
+    }
+  }
+}
+
+/* A voxel quad's rows y0 <= y < y1, when both pairs of its edges slant and the floor is off (raster_rows' plain
+ * case, nearly every quad): along the row through the pixel centres at y + 0.5, the pixel centres x + 0.5 inside
+ * are those in [ls, ls + ws) and in [lt, lt + wt), where ls and lt move by ks and kt a row (ls = X0 - 0.5 + bs +
+ * ks * (y + 0.5 - Y0) from its corner P0 = (X0, Y0), the same for t). The depth in 256ths at a row's x is
+ * zr + kzx * x, zr moving by kzy a row. */
+static inline __attribute__((always_inline)) void raster_plain(int y0, int y1, float X0, float Y0, float z0, float ks,
+                                                               float kt, float ws, float wt, float bs, float bt,
+                                                               float kzx, float kzy, uint16_t color) {
+  float dy = y0 + 0.5f - Y0;
+  float ls = X0 - 0.5f + bs + ks * dy, lt = X0 - 0.5f + bt + kt * dy;
+  float zr = (z0 + ZOFF) * (ZSCALE * 256.0f) + kzy * dy + kzx * (0.5f - X0);
+  int32_t dz = (int32_t)kzx;
+  float cx0 = (float)clip_x0, cx1 = (float)clip_x1;
+  int row = (y0 - strip_y0) * rw;
+  for (int y = y0; y < y1; y++, ls += ks, lt += kt, zr += kzy, row += rw) {
+    /* (clipped first: both ends are then small numbers) */
+    float xl = fmaxf(fmaxf(ls, lt), cx0), xr = fminf(fminf(ls + ws, lt + wt), cx1);
+    if (!(xl < xr)) continue;
+    int x0 = iceil_s(xl), x1 = iceil_s(xr);
+    if (x0 >= x1) continue;
+    float zs = zr + kzx * (float)x0;
+    zspan(row, x0, x1, zs > 0 ? (int32_t)zs : 0, dz, color);
+  }
+}
+
 /* --------------------------------------------------------- object drawing */
 typedef struct {
   float ox, oy, oz;      /* screen x, y, depth of rest origin (0,0,0) */
   float bx[3], by[3], bz[3]; /* screen delta per rest unit along x,y,z */
-  uint8_t vis;           /* visible local face directions */
   uint16_t col[34 * 6];  /* shaded colours cache: filled lazily */
   uint8_t colok[34 * 6 / 8 + 1];
   vec3 n[6];
   float zx[6], zy[6];
-  float fa[6], fb[6], fc[6], fd[6], fia[6], fic[6]; /* per face: (s,t) per screen unit, for 1 voxel quads */
+  float fb[6], fd[6], fia[6], fic[6]; /* per face: ds/dy, dt/dy and 1/(ds/dx), 1/(dt/dx), for 1 voxel quads */
+  uint8_t plain;                      /* the faces raster_plain draws (when the floor is off) */
   uint8_t ident;                                  /* unrotated: shared colour cache */
   float hx, hy; /* half the width and height of a cell on screen, plus a pixel */
 #if NP_SOFT_FLOAT
@@ -346,7 +403,16 @@ typedef struct {
 
 static ObjXf xf;
 
-static void setup_xf(const Obj *o) {
+/* raster_plain's constants of each face for 1 voxel quads, and the visible faces: on draw_object's stack */
+typedef struct {
+  float ks, kt, ws, wt, bs, bt, kzx, kzy, euy, evy;
+} FaceR;
+typedef struct {
+  FaceR fr[6];
+  uint8_t nvf, vf[6];
+} ObjFaces;
+
+static void setup_xf(const Obj *o, ObjFaces *of) {
   const Shape *s = o->shape;
   vec3 ax[3] = {qrot(o->rot, v3(1, 0, 0)), qrot(o->rot, v3(0, 1, 0)), qrot(o->rot, v3(0, 0, 1))};
   for (int k = 0; k < 3; k++) {
@@ -380,7 +446,8 @@ static void setup_xf(const Obj *o) {
     fl_z = cam.fwd.y;
     fl_k = f.y - fl_x * cam.cx - fl_y * cam.cy;
   }
-  xf.vis = 0;
+  xf.plain = 0;
+  of->nvf = 0;
   for (int f = 0; f < 6; f++) {
     vec3 n = vscale(ax[f >> 1], (f & 1) ? -1.0f : 1.0f);
     xf.n[f] = n;
@@ -391,16 +458,22 @@ static void setup_xf(const Obj *o) {
       float det = eux * evy - euy * evx;
       if (fabsf(det) < 1e-6f) continue;
       float id = 1.0f / det;
-      xf.fa[f] = evy * id;
+      float fa = evy * id, fc = -euy * id;
       xf.fb[f] = -evx * id;
-      xf.fc[f] = -euy * id;
       xf.fd[f] = eux * id;
-      xf.fia[f] = fabsf(xf.fa[f]) > 1e-6f ? 1.0f / xf.fa[f] : 0;
-      xf.fic[f] = fabsf(xf.fc[f]) > 1e-6f ? 1.0f / xf.fc[f] : 0;
-      xf.vis |= 1 << f;
+      xf.fia[f] = fabsf(fa) > 1e-6f ? 1.0f / fa : 0;
+      xf.fic[f] = fabsf(fc) > 1e-6f ? 1.0f / fc : 0;
+      of->vf[of->nvf++] = (uint8_t)f;
       float nr = vdot(n, cam.right), nu = vdot(n, cam.up);
       xf.zx[f] = -nr / (cam.scale * nf);
       xf.zy[f] = nu / (cam.scale * nf);
+      if (xf.fia[f] != 0 && xf.fic[f] != 0 && !fl_on) xf.plain |= 1 << f;
+      FaceR *fr = &of->fr[f];
+      fr->ks = -xf.fb[f] * xf.fia[f], fr->kt = -xf.fd[f] * xf.fic[f];
+      fr->ws = fabsf(xf.fia[f]), fr->wt = fabsf(xf.fic[f]);
+      fr->bs = fminf(xf.fia[f], 0), fr->bt = fminf(xf.fic[f], 0);
+      fr->kzx = xf.zx[f] * (ZSCALE * 256.0f), fr->kzy = xf.zy[f] * (ZSCALE * 256.0f);
+      fr->euy = euy, fr->evy = evy;
     }
   }
   xf.ident = fabsf(o->rot.x) + fabsf(o->rot.y) + fabsf(o->rot.z) < 1e-5f;
@@ -429,7 +502,8 @@ static uint16_t face_color(int pal, int f) {
 
 static const float inv_n[9] = {0, 1, 0.5f, 1.0f / 3, 0.25f, 0.2f, 1.0f / 6, 1.0f / 7, 0.125f};
 
-static void draw_part(const Shape *s, int pi) {
+/* part pi of the object; `culled`: already known to reach the strip (draw_object's cache) */
+static void draw_part(const Shape *s, int pi, bool culled, const ObjFaces *of) {
   uint32_t k = s->key[pi];
   const Block *b = blocks[s->blk[pi]];
   int cx = PK_X(k) * 8, cy = PK_Y(k) * 8, cz = PK_Z(k) * 8, comp = PK_C(k);
@@ -443,20 +517,24 @@ static void draw_part(const Shape *s, int pi) {
     if (sx + xf.ihx < clip_x0 * 256 || sx - xf.ihx > clip_x1 * 256) return;
   }
 #else
-  float vx = (cx + 4) * 0.125f, vy = (cy + 4) * 0.125f, vz = (cz + 4) * 0.125f;
-  float sy = xf.oy + xf.by[0] * vx + xf.by[1] * vy + xf.by[2] * vz;
-  if (sy + xf.hy < strip_y0 || sy - xf.hy > strip_y1) return;
-  float sx = xf.ox + xf.bx[0] * vx + xf.bx[1] * vy + xf.bx[2] * vz;
-  if (sx + xf.hx < clip_x0 || sx - xf.hx > clip_x1) return;
+  if (!culled) {
+    float vx = (cx + 4) * 0.125f, vy = (cy + 4) * 0.125f, vz = (cz + 4) * 0.125f;
+    float sy = xf.oy + xf.by[0] * vx + xf.by[1] * vy + xf.by[2] * vz;
+    if (sy + xf.hy < strip_y0 || sy - xf.hy > strip_y1) return;
+    float sx = xf.ox + xf.bx[0] * vx + xf.bx[1] * vy + xf.bx[2] * vz;
+    if (sx + xf.hx < clip_x0 || sx - xf.hx > clip_x1) return;
+  }
 #endif
   uint8_t occ = s->occ ? s->occ[pi] : 0;
-  for (int f = 0; f < 6; f++) {
-    if (!(xf.vis & (1 << f)) || !b->nq[f]) continue;
+  for (int j = 0; j < of->nvf; j++) {
+    int f = of->vf[j], n = b->nq[f];
+    if (!n) continue;
     const uint8_t *q = b->fq[f];
+    const FaceR *fr = &of->fr[f];
     int axis = f >> 1, ua = axis == 0 ? 1 : 0, va = axis == 2 ? 1 : 2;
     int pos = !(f & 1);
-    float euy = xf.by[ua] * 0.125f, evy = xf.by[va] * 0.125f;
-    int i = 0, n = b->nq[f];
+    float euy = fr->euy, evy = fr->evy;
+    int i = 0;
     /* a face against a full face of the same object: its outer layer is hidden. The quads come in layer
        order (tools/model.py), so that layer is a run at the end (or the start) of the list. */
     bool hidden = occ & (1 << f);
@@ -479,11 +557,17 @@ static void draw_part(const Shape *s, int pi) {
       if (!quad_rows(Y, euy * du, evy * dv, &y0, &y1)) continue;
       float X = xf.ox + xf.bx[0] * vx + xf.bx[1] * vy + xf.bx[2] * vz;
       float Z = xf.oz + xf.bz[0] * vx + xf.bz[1] * vy + xf.bz[2] * vz;
+#if !NP_SOFT_FLOAT
+      if (xf.plain & (1 << f)) {
+        float fu = (float)du, fv = (float)dv;
+        raster_plain(y0, y1, X, Y, Z, fr->ks, fr->kt, fr->ws * fu, fr->wt * fv, fr->bs * fu, fr->bt * fv, fr->kzx, fr->kzy,
+                     face_color(col, f));
+        continue;
+      }
+#endif
       PInv pv;
       float iu = inv_n[du], iv = inv_n[dv];
-      pv.dsdx = xf.fa[f] * iu;
       pv.dsdy = xf.fb[f] * iu;
-      pv.dtdx = xf.fc[f] * iv;
       pv.dtdy = xf.fd[f] * iv;
       pv.isx = xf.fia[f] * du;
       pv.itx = xf.fic[f] * dv;
@@ -495,11 +579,17 @@ static void draw_part(const Shape *s, int pi) {
 /* per frame cache of the strips each part may touch (one byte per part: first << 4 | last), kept in
  * the free arena space which is untouched while rendering */
 static uint8_t *pc_base;
+#if NP_SOFT_FLOAT
+#define PC_CULLED false /* (its left and right not in the cache) */
+#else
+#define PC_CULLED true
+#endif
 static uint32_t pc_avail, pc_used;
 
 
 static void draw_object(Obj *ob, RObj *o) {
-  setup_xf(ob);
+  ObjFaces of;
+  setup_xf(ob, &of);
   const Shape *s = ob->shape;
   if (o->pcache == 0xFFFF && pc_used + s->np <= pc_avail && pc_used + s->np < 0xFFFF) {
     uint8_t *pc = pc_base + pc_used;
@@ -512,14 +602,18 @@ static void draw_object(Obj *ob, RObj *o) {
       /* (no FPU: in 256ths of a pixel, a pixel wider; >> rounds down) */
       int32_t vx = (int32_t)PK_X(k) * 2 + 1, vy = (int32_t)PK_Y(k) * 2 + 1, vz = (int32_t)PK_Z(k) * 2 + 1;
       int32_t sy = xf.ioy + ((xf.iby[0] * vx + xf.iby[1] * vy + xf.iby[2] * vz) >> 1);
-      int a = (int)(((int64_t)(sy - xf.ihy) * (int64_t)(4294967296.0 / (256 * STRIP_H))) >> 32);
-      int b = (int)(((int64_t)(sy + xf.ihy) * (int64_t)(4294967296.0 / (256 * STRIP_H))) >> 32);
+      int64_t m = (int64_t)(4294967296.0 / (256 * STRIP_H)) >> half;
+      int a = (int)(((int64_t)(sy - xf.ihy) * m) >> 32), b = (int)(((int64_t)(sy + xf.ihy) * m) >> 32);
 #else
       float vy = PK_Y(k) + 0.5f, vx = PK_X(k) + 0.5f, vz = PK_Z(k) + 0.5f;
       float sy = xf.oy + xf.by[0] * vx + xf.by[1] * vy + xf.by[2] * vz;
-      int a = (int)floorf((sy - r) * (1.0f / STRIP_H)), b = (int)floorf((sy + r) * (1.0f / STRIP_H));
+      float ish = half ? 0.5f / STRIP_H : 1.0f / STRIP_H;
+      int a = (int)floorf((sy - r) * ish), b = (int)floorf((sy + r) * ish);
+      /* (and left and right: the columns are the same for every strip of a frame) */
+      float sx = xf.ox + xf.bx[0] * vx + xf.bx[1] * vy + xf.bx[2] * vz;
+      if (sx + xf.hx < clip_x0 || sx - xf.hx > clip_x1) b = -1;
 #endif
-      if (b < 0 || a > SCREEN_H / STRIP_H - 1) {
+      if (b < 0 || a > (rh - 1) / rsh) {
         pc[i] = 0xF0;
         continue;
       }
@@ -532,11 +626,11 @@ static void draw_object(Obj *ob, RObj *o) {
   }
   if (o->pcache != 0xFFFF) {
     const uint8_t *pc = pc_base + o->pcache;
-    int st = strip_y0 / STRIP_H;
+    int st = strip_y0 / rsh;
     for (int i = 0; i < s->np; i++)
-      if (st >= (pc[i] >> 4) && st <= (pc[i] & 15)) draw_part(s, i);
+      if (st >= (pc[i] >> 4) && st <= (pc[i] & 15)) draw_part(s, i, PC_CULLED, &of);
   } else {
-    for (int i = 0; i < s->np; i++) draw_part(s, i);
+    for (int i = 0; i < s->np; i++) draw_part(s, i, false, &of);
   }
   fl_on = false;
 }
@@ -578,7 +672,7 @@ static bool obj_screen_bounds(const Obj *o, int *y0, int *y1, int *x0, int *x1) 
   *x1 = (int)mxx + 1;
   *y0 = (int)mny - 1;
   *y1 = (int)mxy + 1;
-  return !(mxx < 0 || mnx > SCREEN_W || mxy < 0 || mny > SCREEN_H);
+  return !(mxx < 0 || mnx > rw || mxy < 0 || mny > rh);
 }
 
 
@@ -597,7 +691,7 @@ static struct {
   float ground;
 } casters[MAX_CASTERS];
 static int ncasters;
-static uint8_t smask[SCREEN_W * STRIP_H / 8];
+static uint8_t smask[SCREEN_W * STRIP_H / 8]; /* (rw * rsh is SCREEN_W * STRIP_H either way) */
 static float sh_zx, sh_zy; /* screen depth gradient of a horizontal plane */
 static bool sh_any;
 
@@ -717,7 +811,7 @@ static void raster_mark(float X0, float Y0, float ux, float uy, float vx, float 
     if (x0 >= x1) continue;
     float zs = zbase + (sh_zx * (x0 + 0.5f) + sh_zy * (y + 0.5f)) * ZSCALE;
     float dz = sh_zx * ZSCALE;
-    int row = (y - strip_y0) * SCREEN_W;
+    int row = (y - strip_y0) * rw;
     const uint16_t *zp = zbuf + row;
     for (int x = x0; x < x1; x++, zs += dz) {
       int d = (int)zs - zp[x];
@@ -799,7 +893,7 @@ static void draw_shadows(void) {
   for (int c = 0; c < ncasters; c++)
     if (casters[c].y1 >= strip_y0 && casters[c].y0 < strip_y1) shadow_caster(c);
   if (!sh_any) return;
-  int n = (strip_y1 - strip_y0) * SCREEN_W;
+  int n = (strip_y1 - strip_y0) * rw;
   for (int i = 0; i < n; i += 8) {
     uint8_t m = smask[i >> 3];
     if (!m) continue;
@@ -833,21 +927,21 @@ void render_prepare(int rx0, int rx1) {
 
 uint16_t *render_buffer(void) { return cbuf; }
 
-uint16_t *render_strip(int sy, int n, int x0, int x1) {
-  uint16_t depth[SCREEN_W * STRIP_H] __attribute__((aligned(4)));
+/* the strip's rows [sy, sy + n), columns [x0, x1), into cbuf (rows of rw pixels), with `depth` for its depth */
+static __attribute__((noinline)) void strip_draw(int sy, int n, int x0, int x1, uint16_t *depth) {
   zbuf = depth;
   strip_y0 = sy;
   strip_y1 = sy + n;
   clip_x0 = x0;
   clip_x1 = x1;
-  if (x0 == 0 && x1 == SCREEN_W) {
+  if (x0 == 0 && x1 == rw) {
     /* whole rows: fill two pixels per word */
     uint32_t sky2 = sky565 | (uint32_t)sky565 << 16;
     u32a *c = (u32a *)cbuf, *z = (u32a *)zbuf;
-    for (int i = 0; i < n * SCREEN_W / 2; i++) c[i] = sky2, z[i] = 0xFFFFFFFFu;
+    for (int i = 0; i < n * rw / 2; i++) c[i] = sky2, z[i] = 0xFFFFFFFFu;
   } else {
     for (int r = 0; r < n; r++) {
-      uint16_t *c = cbuf + r * SCREEN_W, *z = zbuf + r * SCREEN_W;
+      uint16_t *c = cbuf + r * rw, *z = zbuf + r * rw;
       for (int x = x0; x < x1; x++) {
         c[x] = sky565;
         z[x] = 0xFFFF;
@@ -861,10 +955,60 @@ uint16_t *render_strip(int sy, int n, int x0, int x1) {
   }
   draw_shadows();
   zbuf = NULL;
+}
+
+uint16_t *render_strip(int sy, int n, int x0, int x1) {
+  uint16_t depth[SCREEN_W * STRIP_H] __attribute__((aligned(4)));
+  strip_draw(sy, n, x0, x1, depth);
   return cbuf;
 }
 
+/* m rows of SCREEN_W / 2 pixels made twice as wide and tall: 2 * m screen rows (d) */
+void render_upscale2(const uint16_t *s, uint16_t *d, int m) {
+  for (; m > 0; m--, s += SCREEN_W / 2, d += 2 * SCREEN_W) {
+    const u32a *a = (const u32a *)s;
+    u32a *o = (u32a *)d, *o2 = (u32a *)(d + SCREEN_W);
+    for (int x = 0; x < SCREEN_W / 4; x++) {
+      uint32_t p = a[x], lo = p & 0xFFFF, hi = p >> 16;
+      lo |= lo << 16;
+      hi |= hi << 16;
+      o[2 * x] = o2[2 * x] = lo;
+      o[2 * x + 1] = o2[2 * x + 1] = hi;
+    }
+  }
+}
+
+/* the slow calculators' frame: the world drawn at half size (rw x rh, render_frame), in strips of rsh rows, each
+ * turned into screen rows STRIP_H at a time for post and the screen. `buf`: the strip's depth, then those rows
+ * (not inlined: in the place render_strip's depth takes) */
+static __attribute__((noinline)) void frame_half(void (*post)(uint16_t *px, int y, int n)) {
+  uint16_t buf[SCREEN_W * STRIP_H] __attribute__((aligned(4)));
+  for (int sy = 0; sy < rh; sy += rsh) {
+    int n = rh - sy < rsh ? rh - sy : rsh;
+    strip_draw(sy, n, 0, rw, buf);
+    for (int r = 0; r < n; r += STRIP_H / 2) {
+      int m = n - r < STRIP_H / 2 ? n - r : STRIP_H / 2;
+      render_upscale2(cbuf + r * rw, buf, m);
+      if (post) post(buf, 2 * (sy + r), 2 * m);
+      plat_push(0, 2 * (sy + r), SCREEN_W, 2 * m, buf);
+    }
+  }
+}
+
 void render_frame(void (*post)(uint16_t *px, int y, int n)) {
+  static uint8_t slow; /* 1 + plat_slow(), once known (in bss) */
+  if (!slow) slow = (uint8_t)(1 + plat_slow());
+  if (slow == 2) {
+    /* half the pixels each way: the camera's screen coordinates halved for the frame */
+    float cx = cam.cx, cy = cam.cy, sc = cam.scale;
+    cam.cx = cx * 0.5f, cam.cy = cy * 0.5f, cam.scale = sc * 0.5f;
+    half = 1;
+    render_prepare(0, rw);
+    frame_half(post);
+    cam.cx = cx, cam.cy = cy, cam.scale = sc;
+    half = 0;
+    return;
+  }
   render_prepare(0, SCREEN_W);
   for (int sy = 0; sy < SCREEN_H; sy += STRIP_H) {
     int n = SCREEN_H - sy < STRIP_H ? SCREEN_H - sy : STRIP_H;

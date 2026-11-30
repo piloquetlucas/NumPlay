@@ -6,6 +6,8 @@ Home (level 25) to its finish with the host's driver (ND_BOT), which gives gas u
 when the house leans back too far, as a player would. Mobile Home must be won with at least one of three such
 drivers (a lean of 50 or 55 degrees, braking or not): the house's wobbles are chaotic, and another compiler's
 rounding can tip one run either way.
+The slow calculators' frames (ND_SLOW: the world drawn at half size, as on an N0110) must show the picture the full
+size ones do, and drawing must leave the game as it was.
 
     python3 host/check.py host/nd"""
 import os
@@ -79,6 +81,57 @@ check("random keys", not crashes, f"3 runs of 4000 frames" + (f", failed: {crash
 
 r = run(0, 1500, ND_KEYS="RIGHT:0:1500")
 check("First Gear, gas held", r[0] == "WIN", f"{r[0] or 'no end'} at frame {r[1]}")
+
+
+# the slow calculators' frames (ND_SLOW: as on an N0110, the world drawn at half size and pushed as 2 x 2 pixels,
+# the HUD at full size): the same picture as the full size one, drawing leaves the game as it was, and random keys
+# never crash it
+def frames(level, shots, frames, **env):
+    e = dict(os.environ, ND_LEVEL=str(level), ND_FRAMES=str(frames), ND_SHOTS=",".join(map(str, shots)), ND_OUTCOME="1",
+             **env)
+    with tempfile.TemporaryDirectory() as d:
+        out = subprocess.run([ND], capture_output=True, text=True, env=dict(e, ND_OUT=d), cwd=d, timeout=600).stdout
+        imgs = []
+        for t in shots:
+            data = open(os.path.join(d, f"f{t:05d}.ppm"), "rb").read()
+            imgs.append(data[len(b"P6\n320 240\n255\n"):])
+    m = re.search(r"(WIN|LOSE) at frame (\d+)", out)
+    return imgs, (m.group(1), int(m.group(2))) if m else (None, frames)
+
+
+def px(img, x, y):
+    return img[3 * (y * 320 + x):3 * (y * 320 + x) + 3]
+
+
+bad, worst, outcomes = [], 0.0, []
+for lv, keys in ((0, "RIGHT:0:400"), (12, "RIGHT:0:400"), (30, "RIGHT:0:400")):
+    full, of = frames(lv, (40, 70), 400, ND_KEYS=keys)
+    half, oh = frames(lv, (40, 70), 400, ND_KEYS=keys, ND_SLOW="1")
+    outcomes.append((lv, run(lv, 400, ND_KEYS=keys), of, oh))
+    for a, b in zip(full, half):
+        # below the HUD's top band: whole 2 x 2 blocks, and each block about the average of the full size one's
+        blocks = same = 0
+        diff = 0
+        for y in range(40, 240, 2):
+            for x in range(0, 320, 2):
+                q = [px(b, x + i, y + j) for j in (0, 1) for i in (0, 1)]
+                blocks += 1
+                same += q.count(q[0]) == 4
+                avg = [sum(px(a, x + i, y + j)[k] for j in (0, 1) for i in (0, 1)) / 4 for k in range(3)]
+                diff += sum(abs(avg[k] - q[0][k]) for k in range(3)) / 3
+        diff /= blocks
+        worst = max(worst, diff)
+        if same < 0.97 * blocks or diff > 12:
+            bad.append((lv, f"{same}/{blocks} blocks, mean difference {diff:.1f}"))
+check("half size frames", not bad, f"2 x 2 pixels, mean difference from the full size frames {worst:.1f} of 255"
+      + (f", failed: {bad}" if bad else ""))
+check("drawing leaves the game as it was", all(r == f == h for _, r, f, h in outcomes),
+      ", ".join(f"level {lv + 1}: {h[0] or 'no end'} at frame {h[1]}" for lv, r, f, h in outcomes))
+e = dict(os.environ, ND_SLOW="1", ND_LEVEL="5", ND_FRAMES="1500",
+         ND_KEYS="RIGHT:0:300,OK:310:311,RIGHT:330:331,OK:340:341,LEFT:400:700,BACK:800:801,OK:820:821,RIGHT:900:1500")
+with tempfile.TemporaryDirectory() as d:
+    p = subprocess.run([ND], capture_output=True, text=True, env=e, cwd=d, timeout=600)
+check("half size, menus and driving", p.returncode == 0, f"exit code {p.returncode}")
 
 # lean (degrees), dip, top speed (units/s), brake, look ahead (s)
 drivers = ["55,25,8,1,0.2", "55,25,8,0,0.2", "50,25,8,1,0.2"]
