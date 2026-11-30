@@ -48,6 +48,8 @@ int main(void) {
       np_progress_backup();
       continue;
     }
+    /* (the grid answers OK as soon as it is pressed: the game starts once it is let go, or it would see it) */
+    np_wait_release();
     home_pressed = false;
     np_game_run(r);
     np_progress_backup();
