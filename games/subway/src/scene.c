@@ -43,11 +43,14 @@ typedef struct {
 static GroundRow rows[SCREEN_H];
 
 /* ---------------------------------------------------------------- the ground's colours */
+static uint32_t rgb888(uint16_t c) {
+  return (uint32_t)(c >> 11) * 255 / 31 << 16 | (uint32_t)((c >> 5) & 63) * 255 / 63 << 8 | (uint32_t)(c & 31) * 255 / 31;
+}
 static void ground_tables(void) {
   uint32_t acc[GROUND_W];
   for (int kind = 0; kind < G_KINDS; kind++) {
     for (int i = 0; i < GROUND_W; i++) {
-      uint32_t a = ground_rgb[i], b = ground_rgb[GROUND_W + i];
+      uint32_t a = rgb888(ground_rgb[i]), b = rgb888(ground_rgb[GROUND_W + i]);
       acc[i] = kind == G_NONE ? a : kind == G_SLEEPER ? b : r_mix888(a, b, 75);
     }
     for (int l = 0; l < LEVELS; l++) {
@@ -286,8 +289,8 @@ static void faces_make(void) {
   int nm, k = 0;
   const BModel *const *ms = model_list(&nm);
   for (int i = 0; i < nm; i++)
-    for (int j = 0; j < ms[i]->n && k < FACES; j++, k++) {
-      const BCorner *c = ms[i]->c + ms[i]->f[j].first;
+    for (int j = 0, first = 0; j < ms[i]->n && k < FACES; first += ms[i]->f[j].n, j++, k++) {
+      const BCorner *c = ms[i]->c + first;
       int n = ms[i]->f[j].n, zn = c[0].z;
       float ax = 0, ay = 0, az = 0;
       for (int q = 1; q < n; q++) zn = c[q].z < zn ? c[q].z : zn;
@@ -309,12 +312,15 @@ static bool seen(int k, float oz) {
   return face_a[k] >= log8(SEEN * 1e4f * d * d / (cam.f * cam.f * (1 - h) * detail * detail));
 }
 
-/* a baked model placed at (ox, oy, oz), its faces big enough on the screen */
-static void bmodel(const BModel *m, float ox, float oy, float oz) {
+/* a baked model placed at (ox, oy, oz), its faces big enough on the screen; mirrored (x to -x: the city's right side
+ * is its left side's mirror) */
+static void bmodel_m(const BModel *m, float ox, float oy, float oz, bool mirror) {
   float z0 = oz + m->box[2] * 0.01f, z1 = oz + m->box[5] * 0.01f;
   if (z1 < cam.z || z0 > cam.z + r_haze1) return;
   /* (all of it to one side out of view: nothing to draw) */
-  float x0 = ox + m->box[0] * 0.01f, x1 = ox + m->box[3] * 0.01f, zn = z0 > cam.z + 0.5f ? z0 : cam.z + 0.5f;
+  float sx = mirror ? -0.01f : 0.01f;
+  float x0 = ox + (mirror ? m->box[3] : m->box[0]) * sx, x1 = ox + (mirror ? m->box[0] : m->box[3]) * sx;
+  float zn = z0 > cam.z + 0.5f ? z0 : cam.z + 0.5f;
   float reach = (z1 - cam.z) * (cam.cx + 4) / cam.f;
   if (x0 > cam.x + reach || x1 < cam.x - reach) return;
   (void)zn;
@@ -322,37 +328,39 @@ static void bmodel(const BModel *m, float ox, float oy, float oz) {
   int nm, at = 0;
   const BModel *const *ms = model_list(&nm);
   for (int i = 0; i < nm && ms[i] != m; i++) at += ms[i]->n;
-  for (int i = 0; i < m->n; i++) {
+  /* (texture places: 0..255 across the full picture, which counts 2^(wl + sh) texels) */
+  const Texture *tx = r_tex[m->tex];
+  float su = (float)(1 << (tx->wl + tx->sh)) * (1 / 255.0f), sv = (float)(1 << (tx->hl + tx->sh)) * (1 / 255.0f);
+  const BCorner *c = m->c;
+  for (int i = 0; i < m->n; c += m->f[i].n, i++) {
     const BFace *f = &m->f[i];
-    const BCorner *c = m->c + f->first;
-    if (!seen(at + i, oz)) continue;
+    if (f->n < 3 || !seen(at + i, oz)) continue;
     V3 v[8];
     float uv[16];
-    for (int k = 0; k < f->n; k++, c++) {
-      v[k] = (V3){ox + c->x * 0.01f, oy + c->y * 0.01f, oz + c->z * 0.01f};
-      uv[2 * k] = c->u * 0.25f, uv[2 * k + 1] = c->v * 0.25f;
+    for (int k = 0; k < f->n; k++) {
+      const BCorner *e = c + (mirror ? f->n - 1 - k : k);   /* (mirrored: the corners the other way round, still clockwise) */
+      v[k] = (V3){ox + e->x * sx, oy + e->y * 0.01f, oz + e->z * 0.01f};
+      uv[2 * k] = e->u * su, uv[2 * k + 1] = e->v * sv;
     }
     face(v, uv, f->n, m->tex, f->avg);
   }
 }
+static void bmodel(const BModel *m, float ox, float oy, float oz) { bmodel_m(m, ox, oy, oz, false); }
 
 /* ---------------------------------------------------------------- the city */
-static const BModel *const street_l[8] = {&bm_low_01_l, &bm_low_02_l, &bm_med_01_l, &bm_med_02_l, &bm_med_03_l, &bm_high_01_l,
-                                          &bm_high_02_l, &bm_high_03_l};
-static const BModel *const street_r[8] = {&bm_low_01_r, &bm_low_02_r, &bm_med_01_r, &bm_med_02_r, &bm_med_03_r, &bm_high_01_r,
-                                          &bm_high_02_r, &bm_high_03_r};
+/* the kinds of street (their left sides; the right side is one of them mirrored) */
+#define STREETS 3
+static const BModel *const street[STREETS] = {&bm_low_01_l, &bm_med_01_l, &bm_high_01_l};
 static const BModel *const sections[3][3] = {
   {&bm_pillars_start, &bm_pillars_mid, &bm_pillars_end},
-  {&bm_station_start, &bm_station_mid, &bm_station_end},
+  {&bm_pillars_start, &bm_pillars_mid, &bm_pillars_end},   /* (a station: not kept, the elevated line instead) */
   {&bm_tube_start, &bm_tube_mid, &bm_tube_end},
 };
 /* every baked model, the city's first (the busiest) */
 static const BModel *const models[] = {
-  &bm_low_01_l, &bm_low_02_l, &bm_med_01_l, &bm_med_02_l, &bm_med_03_l, &bm_high_01_l, &bm_high_02_l, &bm_high_03_l, &bm_low_01_r,
-  &bm_low_02_r, &bm_med_01_r, &bm_med_02_r, &bm_med_03_r, &bm_high_01_r, &bm_high_02_r, &bm_high_03_r, &bm_pillars_start,
-  &bm_pillars_mid, &bm_pillars_end, &bm_station_start, &bm_station_mid, &bm_station_end, &bm_tube_start, &bm_tube_mid,
-  &bm_tube_end, &bm_car_sub, &bm_car_sub_wagon, &bm_car_standard, &bm_car_standard_wagon, &bm_car_cargo1, &bm_car_cargo2,
-  &bm_car_freight, &bm_car_ramp, &bm_barrier_jump, &bm_barrier_roll, &bm_barrier_standard,
+  &bm_low_01_l, &bm_med_01_l, &bm_high_01_l, &bm_pillars_start, &bm_pillars_mid, &bm_pillars_end, &bm_tube_start, &bm_tube_mid,
+  &bm_tube_end, &bm_car_sub, &bm_car_sub_wagon, &bm_car_standard, &bm_car_standard_wagon, &bm_car_cargo1, &bm_car_cargo2, &bm_car_freight, &bm_car_ramp, &bm_barrier_jump,
+  &bm_barrier_roll, &bm_barrier_standard,
 };
 static const BModel *const *model_list(int *n) {
   *n = (int)(sizeof models / sizeof models[0]);
@@ -364,8 +372,8 @@ static void stretch(int seg) {
   Stretch s = world_stretch(seg);
   walls = true;
   if (s.kind == SC_STREET) {
-    bmodel(street_l[s.part], 0, 0, z0);
-    bmodel(street_r[s.right], 0, 0, z0);
+    bmodel(street[s.part % STREETS], 0, 0, z0);
+    bmodel_m(street[(s.right + 1) % STREETS], 0, 0, z0, true);
   } else bmodel(sections[s.kind - 1][s.part], 0, 0, z0);
   walls = false;
   lit = 256;

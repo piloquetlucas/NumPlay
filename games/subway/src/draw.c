@@ -179,14 +179,13 @@ HOT static void glyph(const uint8_t *data, const Glyph *g, int x, int baseline, 
   int top = baseline + g->y, left = x + g->x;
   if (top >= r_y1 || top + g->h <= r_y0) return;
   const uint8_t *d = data + g->offset;
-  /* (the rows and columns in the band and on the screen; each of its 16 levels as r_mix565 takes it) */
+  /* (the rows and columns in the band and on the screen; each of its 4 levels as r_mix565 takes it) */
   int j0 = imax(r_y0 - top, 0), j1 = imin(r_y1 - top, g->h), i0 = imax(-left, 0), i1 = imin(SCREEN_W - left, g->w);
-  uint8_t tv[16];
-  for (int v = 0; v < 16; v++) tv[v] = (uint8_t)((v * 2 + (v >> 3)) * a >> 8);   /* 0..15 to 0..32 */
+  uint8_t tv[4] = {0, (uint8_t)(11 * a >> 8), (uint8_t)(21 * a >> 8), (uint8_t)(32 * a >> 8)};
   for (int j = j0; j < j1; j++) {
     uint16_t *p = row(top + j) + left;
     for (int i = i0, k = j * g->w + i0; i < i1; i++, k++) {
-      int v = d[k >> 1] >> ((k & 1) * 4) & 15;
+      int v = d[k >> 2] >> ((k & 3) * 2) & 3;
       if (!v) continue;
       int t = tv[v];
       p[i] = t >= 32 ? c : r_mix565(p[i], c, t);
@@ -203,15 +202,60 @@ int d_text(const Font *f, int x, int baseline, const char *s, uint16_t c, int a)
   return x;
 }
 
-/* the text's outline (and shadow): the letters grown by t pixels, from the font's tables */
+/* a letter grown by t (1 or 2) pixels all round and one more below: its outline and shadow. A pixel takes the most
+ * coverage of the letter's within that reach (a disc of radius t, and the same one pixel lower): the letter's rows
+ * widened first (by 1 and by 2 pixels, wide[0] and wide[1]), then the rows within reach of each row of the band */
+#define GROWN_W 32   /* (the widest letter grown: font_big's are 26 pixels at most) */
+HOT static void glyph_grown(const uint8_t *data, const Glyph *g, int t, int x, int baseline, uint16_t c) {
+  int gw = g->w + 2 * t, gh = g->h + 2 * t + 1, top = baseline + g->y - t, left = x + g->x - t;
+  if (top >= r_y1 || top + gh <= r_y0 || gw > GROWN_W) return;
+  int j0 = imax(r_y0 - top, 0), j1 = imin(r_y1 - top, gh), i0 = imax(-left, 0), i1 = imin(SCREEN_W - left, gw);
+  /* the letter's rows the band's rows reach: sj from s0 (grown row j sees letter rows j - 2t - 1 to j) */
+  int s0 = imax(j0 - 2 * t - 1, 0), s1 = imin(j1, g->h);
+  if (s0 >= s1) return;
+  uint8_t wide[2][BAND_H + 5][GROWN_W];
+  const uint8_t *d = data + g->offset;
+  for (int sj = s0; sj < s1; sj++) {
+    uint8_t *w1 = wide[0][sj - s0], *w2 = wide[1][sj - s0];
+    for (int i = 0; i < gw; i++) w1[i] = w2[i] = 0;
+    for (int si = 0, k = sj * g->w; si < g->w; si++, k++) {
+      int v = d[k >> 2] >> ((k & 3) * 2) & 3;
+      if (!v) continue;
+      int i = si + t;   /* (its place in the grown letter) */
+      for (int di = -1; di <= 1; di++)
+        if (w1[i + di] < v) w1[i + di] = (uint8_t)v;
+      if (t > 1)
+        for (int di = -2; di <= 2; di++)
+          if (w2[i + di] < v) w2[i + di] = (uint8_t)v;
+    }
+  }
+  /* (each letter row's reach down the grown rows: dy = j - t - sj from -t to t + 1, the widest rows in the middle) */
+  for (int j = j0; j < j1; j++) {
+    uint16_t *p = row(top + j) + left;
+    uint8_t m[GROWN_W];
+    for (int i = i0; i < i1; i++) m[i] = 0;
+    for (int dy = -t; dy <= t + 1; dy++) {
+      int sj = j - t - dy;
+      if (sj < s0 || sj >= s1) continue;
+      const uint8_t *w = wide[t > 1 && dy > -t && dy < t + 1 ? 1 : 0][sj - s0];
+      for (int i = i0; i < i1; i++)
+        if (m[i] < w[i]) m[i] = w[i];
+    }
+    for (int i = i0; i < i1; i++) {
+      int v = m[i];
+      if (!v) continue;
+      int a = v * 11 - (v >> 1);   /* 0..3 to 0, 11, 21, 32 */
+      p[i] = a >= 32 ? c : r_mix565(p[i], c, a);
+    }
+  }
+}
+
+/* the text's outline (and shadow): the letters grown by t pixels */
 static void outline(const Font *f, int t, int x, int baseline, const char *s, uint16_t c) {
-  const Glyph *table = f->outline[t - 1];
   for (; *s; s++) {
-    unsigned ch = (unsigned char)*s;
-    if (ch < f->first || ch >= (unsigned)f->first + f->count) ch = '?';
-    const Glyph *g = &table[ch - f->first];
-    if (g->w) glyph(f->outline_data[t - 1], g, x, baseline, c, 255);
-    x += glyph_of(f, *s)->advance;
+    const Glyph *g = glyph_of(f, *s);
+    if (g->w) glyph_grown(f->data, g, t, x, baseline, c);
+    x += g->advance;
   }
 }
 
@@ -249,6 +293,26 @@ HOT void d_image(int x, int y, const Image *im) {
   }
 }
 
+HOT void d_image2(int x, int y, const Image *im) {
+  int y0 = imax(y, r_y0), y1 = imin(y + 2 * im->h, r_y1);
+  for (int j = y0; j < y1; j++) {
+    int sj = (j - y) >> 1;
+    const uint8_t *r = im->runs + im->rows[sj], *e = im->runs + im->rows[sj + 1];
+    uint16_t *p = row(j);
+    int i = x;
+    for (; r < e; r += 2) {
+      int n = r[0] * 2, v = r[1], a = v >> 5;
+      if (a) {
+        uint16_t c = im->pal[v & 31];
+        int t = a * 32 / 7;
+        for (int k = 0; k < n; k++)
+          if ((unsigned)(i + k) < SCREEN_W) p[i + k] = t >= 32 ? c : r_mix565(p[i + k], c, t);
+      }
+      i += n;
+    }
+  }
+}
+
 void d_slice(const Slice *s, int x, int y, int w, int h, int a256) {
   int y0 = imax(y, r_y0), y1 = imin(y + h, r_y1);
   if (y0 >= y1) return;
@@ -257,14 +321,14 @@ void d_slice(const Slice *s, int x, int y, int w, int h, int a256) {
   if (mh < 1) mh = 1;
   for (int j = y0; j < y1; j++) {
     int dy = j - y, sy = dy < s->by ? dy : dy >= h - s->by ? s->h - (h - dy) : s->by + (dy - s->by) * sh / mh;
-    const uint16_t *src = s->px + sy * s->w;
-    const uint8_t *sa = s->a + sy * s->w;
+    int k0 = sy * s->w;
     uint16_t *p = row(j);
     for (int i = imax(x, 0); i < imin(x + w, SCREEN_W); i++) {
       int dx = i - x, sx = dx < s->bx ? dx : dx >= w - s->bx ? s->w - (w - dx) : s->bx + (dx - s->bx) * sw / mw;
-      int al = sa[sx] * a256 >> 8;
+      int k = k0 + sx, t = s->px[k >> 1] >> ((k & 1) * 4) & 15;
+      int al = s->a[t] * a256 >> 8;
       if (al < 8) continue;
-      p[i] = al > 247 ? src[sx] : r_mix565(p[i], src[sx], (al + 4) >> 3);
+      p[i] = al > 247 ? s->pal[t] : r_mix565(p[i], s->pal[t], (al + 4) >> 3);
     }
   }
 }

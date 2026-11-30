@@ -1,3 +1,6 @@
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("Os")   /* (once a step, not a pixel: small rather than fast) */
+#endif
 /* The world ahead (game.h): trains, ramps, barriers, coins and power-ups, laid out a stretch at a time from a
  * set of patterns the way the game does it - trains to weave round or climb, rows of barriers to jump or roll
  * under, coins showing the way - harder as the run gets faster, always with a way through. */
@@ -67,10 +70,10 @@ Stretch world_stretch(int seg) {
   s.part = (uint8_t)(hl % 8), s.right = (uint8_t)((hl >> 8) % 8);
   (void)hs;
   if (g == 0) return s;
-  int kind = (int)(h % 7);   /* 0..2 nothing, 3..4 a tunnel, 5 the elevated line, 6 a station */
+  int kind = (int)(h % 7);   /* 0..2 nothing, 3..4 a tunnel, 5 and 6 the elevated line (no station kept: room) */
   int len = 3 + (int)((h >> 4) % 3), at = 1 + (int)((h >> 8) % 2);
   if (kind < 3 || k < at || k >= at + len) return s;
-  s.kind = kind < 5 ? SC_TUBE : kind == 5 ? SC_PILLARS : SC_STATION;
+  s.kind = kind < 5 ? SC_TUBE : SC_PILLARS;
   s.part = k == at ? 0 : k == at + len - 1 ? 2 : 1;
   return s;
 }

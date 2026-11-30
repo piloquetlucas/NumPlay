@@ -7,7 +7,9 @@
   jumps through a low roof;
 - the shop: upgrades, items, characters and boards bought, coins taken, all kept;
 - the save comes back from its copy when the file is gone (as after installing apps);
-- Save me: keys spent, the run goes on; pause and Quit game: the coins are kept.
+- Save me: keys spent, the run goes on; pause and Quit game: the coins are kept;
+- the data (tests/data_check.py: textures, baked models, clips, models as the C code reads them), and random keys
+  everywhere without a fault.
 
 Usage: check.py build/play"""
 import os
@@ -110,16 +112,15 @@ def shop(d):
     keys += [f"{t}:right", f"{t + 10}:ok", f"{t + 20}:ok", f"{t + 30}:down", f"{t + 40}:ok", f"{t + 50}:down", f"{t + 60}:ok",
              f"{t + 70}:down", f"{t + 80}:ok"]
     t += 100
-    # characters: Tricky, Fresh; boards: the Bouncer
-    keys += [f"{t}:right", f"{t + 10}:down", f"{t + 20}:ok", f"{t + 30}:down", f"{t + 40}:ok", f"{t + 50}:right",
-             f"{t + 60}:down", f"{t + 70}:ok", f"{t + 90}:back", f"{t + 110}:home"]
+    # boards: the Bouncer (only Jake runs: no shelf of characters)
+    keys += [f"{t + 50}:right", f"{t + 60}:down", f"{t + 70}:ok", f"{t + 90}:back", f"{t + 110}:home"]
     play(d, "--coins", "400000", "--frames", str(t + 200), "--keys", ",".join(keys), "--shots", f"{t - 50},{t + 80}")
     s = save(d)
     assert [s["u0"], s["u1"], s["u2"], s["u3"]] == [6, 6, 6, 6], s
     assert s["boards"] >= 5 and s["headstarts"] >= 1 and s["boosters"] >= 1, s
-    assert s["chars"] == 0b111 and s["character"] == 2, s
+    assert s["chars"] == 1 and s["character"] == 0, s
     assert s["ownboards"] == 0b11 and s["board"] == 1, s
-    spent = 4 * (500 + 1000 + 2500 + 5000 + 15000 + 50000) + 600 + 2000 + 3000 + 500 + 6000 + 12000 + 7500
+    spent = 4 * (500 + 1000 + 2500 + 5000 + 15000 + 50000) + 600 + 2000 + 3000 + 500 + 7500
     assert s["coins"] <= 400000 - spent + 20000, s   # (a mystery box may give coins back)
 
 
@@ -148,6 +149,27 @@ def pause_quit(d):
     assert s["runs"] == 1 and s["coins"] > 0 and s["best"] > 0, s
 
 
+def fuzz(d):
+    # random keys everywhere (menus, shop, runs, pause): nothing may fault (the sanitizers watch)
+    import random
+    names = ["left", "right", "up", "down", "ok", "back", "one", "three"]
+    for seed in range(3):
+        rnd = random.Random(seed)
+        keys = [f"{t}:{rnd.choice(names)}" for t in range(30, 5000, 7) if rnd.random() < 0.6]
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        play(d, "--seed", str(seed + 40), "--coins", "50000", "--keys-owned", "5", "--frames", "5000", "--keys",
+             ",".join(keys), "--draw-every", "3")
+
+
+def data(d):
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_check.py")],
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise AssertionError(r.stdout[-2000:] + r.stderr[-2000:])
+
+
+check("data", data)
 check("first start", first_start)
 check("bot runs", bot_runs)
 check("long runs", long_runs)
@@ -155,4 +177,5 @@ check("shop", shop)
 check("save copy", copy_restore)
 check("save me", save_me)
 check("pause, quit game", pause_quit)
+check("random keys", fuzz)
 sys.exit(1 if failed else 0)

@@ -7,6 +7,7 @@
 #                   MODEL=n0120 for an N0120's memory)
 #   make assets     src/assets.c again: the fonts (tools/assets.py: Python + Pillow + NumPy)
 #   make data APK=DIR   src/data.c, src/data.h and src/icon.png again, from the game's own Android package unzipped
+#                   (then made small enough for NumPlay by tools/shrink.py, which also redoes it from git's full data.c)
 #                   in DIR (tools/apk.py, tools/icon.py: Python + UnityPy + Pillow + NumPy; the package is only read)
 Q ?= @
 # the ARM toolchain on the PATH, or in TOOLCHAIN=<its bin folder>
@@ -31,8 +32,18 @@ LDFLAGS = -Wl,--relocatable -nostartfiles --specs=nano.specs
 LDFLAGS += -Wl,-e,main -Wl,-u,eadk_app_name -Wl,-u,eadk_app_icon -Wl,-u,eadk_api_level
 LDFLAGS += -Wl,--gc-sections -flinker-output=nolto-rel
 
-.PHONY: build check clean host test bench assets data
+.PHONY: build check clean host test bench assets data module
 build: $(BUILD_DIR)/subway.nwa
+
+# a NumPlay module: the game alone, partially linked, without the C library, libm and libgcc (NumPlay's own copies
+# are shared by every game: these symbols stay undefined) and without its icon or app name; its RAM for the renderer is
+# its heap (_heap_start, which NumPlay's build points at the game's heap)
+module: $(BUILD_DIR)/module.o
+$(BUILD_DIR)/module.o: $(SRC) $(HEADERS) | $(BUILD_DIR)
+	@echo "MODULE  $@"
+	$(Q) $(CC) $(CFLAGS) -DNP_MODULE -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -Wl,--gc-sections \
+	  -flinker-output=nolto-rel $(SRC) -o $@
+	$(Q) $(SIZE) $@
 
 # apps get 133652 bytes of RAM on custom builds of Epsilon 25.2 (148928 or more on official ones)
 check: $(BUILD_DIR)/subway.nwa
@@ -74,6 +85,7 @@ assets:
 
 data:
 	python3 -I tools/apk.py $(APK)
+	python3 -I tools/shrink.py src/data.c
 	python3 -I tools/icon.py $(APK) src/icon.png
 	python3 ../../tools/round_icons.py src/icon.png
 
@@ -85,4 +97,4 @@ PORT_ID = subway
 PORT_NAME = Subway Surfers
 PORT_SRC = src/actors.c src/app.c src/assets.c src/data.c src/draw.c src/game.c src/icons.c src/main.c src/plat_eadk.c src/r3d.c src/save.c src/scene.c src/world.c
 PORT_FLAGS = -DEPSILON_XL=1
-include ../../platform/port.mk
+-include ../../platform/port.mk

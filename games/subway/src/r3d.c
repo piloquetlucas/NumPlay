@@ -551,22 +551,28 @@ __attribute__((always_inline)) static inline uint32_t tex_run(uint16_t *zp, cons
   bool clear = tx->clear;
   /* u and v in one word, so that the loop has the registers it needs: v's place in the picture in the top 16 bits (its
    * hl bits and their fraction), u's in the low 16; a step carries from u into v only as u comes round the picture,
-   * and then by a 256th of a texel at most. The texel: v's bits times the width, and u's */
-  uint32_t wl = WL ? (uint32_t)WL : tx->wl, hl = WL ? (uint32_t)HL : tx->hl;
+   * and then by a 256th of a texel at most. The texel: v's bits times the width, and u's (u and v count the texels of
+   * the full picture: sh more bits) */
+  uint32_t wl = WL ? (uint32_t)WL : tx->wl, hl = WL ? (uint32_t)HL : tx->hl, sh = tx->sh;
   uint32_t wm = (1u << wl) - 1, vs = 32 - hl, us = 16 - wl;
-  uint32_t uv = (vv >> hl) << 16 | ((uu >> wl) & 0xFFFF), duv = ((dv >> hl) << 16) + (uint32_t)((int32_t)du >> wl);
+  uint32_t uv = (vv >> (hl + sh)) << 16 | ((uu >> (wl + sh)) & 0xFFFF),
+           duv = ((dv >> (hl + sh)) << 16) + (uint32_t)((int32_t)du >> (wl + sh));
 #define TEXEL ((uv >> vs) << wl | (uv >> us & wm))
+#define PX(i) TEX_AT(px, i)
   /* (three loops: the plain one kept as short as can be) */
   if (light >= 32 && !clear) {
     for (; zp < ze; zp++, cp++, z += da, uv += duv) {
       uint16_t d = (uint16_t)(z >> 16);
-      if (d > *zp) *zp = d, *cp = pal[px[TEXEL]];
+      if (d > *zp) {
+        uint32_t i = TEXEL;
+        *zp = d, *cp = pal[PX(i)];
+      }
     }
   } else if (light >= 32) {
     for (; zp < ze; zp++, cp++, z += da, uv += duv) {
       uint16_t d = (uint16_t)(z >> 16);
       if (d <= *zp) continue;
-      uint8_t t = px[TEXEL];
+      uint32_t i = TEXEL, t = PX(i);
       if (t) *zp = d, *cp = pal[t];
 #ifdef HOST
       if (t) r_stat_written++;
@@ -581,12 +587,13 @@ __attribute__((always_inline)) static inline uint32_t tex_run(uint16_t *zp, cons
     for (; zp < ze; zp++, cp++, z += da, uv += duv) {
       uint16_t d = (uint16_t)(z >> 16);
       if (d <= *zp) continue;
-      uint8_t t = px[TEXEL];
+      uint32_t i = TEXEL, t = PX(i);
       if (clear && !t) continue;
       *zp = d, *cp = r_mix565(hz, pal[t], light);
     }
   }
 #undef TEXEL
+#undef PX
   return z;
 }
 
@@ -597,19 +604,16 @@ __attribute__((always_inline)) static inline uint32_t tex_run(uint16_t *zp, cons
                                                  int light) {                                                             \
     return tex_run(zp, ze, cp, z, da, uu, du, vv, dv, tx, light, WL, HL);                                              \
   }
-TEX_RUN(tex_run78, 7, 8)   /* (the streets) */
-TEX_RUN(tex_run77, 7, 7)   /* (the wagons) */
-TEX_RUN(tex_run87, 8, 7)   /* (the trains' heads) */
-TEX_RUN(tex_run88, 8, 8)   /* (the elevated line, the stations, the tunnel) */
-TEX_RUN(tex_run76, 7, 6)   /* (the barriers) */
-TEX_RUN(tex_run66, 6, 6)   /* (the coins) */
+TEX_RUN(tex_run56, 5, 6)   /* (the streets) */
+TEX_RUN(tex_run55, 5, 5)   /* (the wagons) */
+TEX_RUN(tex_run65, 6, 5)   /* (the trains' heads) */
+TEX_RUN(tex_run66, 6, 6)   /* (the elevated line, the stations, the tunnel; the barriers) */
 TEX_RUN(tex_run0, 0, 0)
 /* the run's function for a picture */
 static uint32_t (*tex_run_of(const Texture *tx))(uint16_t *, const uint16_t *, uint16_t *, uint32_t, uint32_t, uint32_t,
                                                   uint32_t, uint32_t, uint32_t, const Texture *, int) {
   int s = tx->wl << 4 | tx->hl;
-  return s == 0x78 ? tex_run78 : s == 0x77 ? tex_run77 : s == 0x87 ? tex_run87 : s == 0x88 ? tex_run88 : s == 0x76 ? tex_run76
-         : s == 0x66 ? tex_run66 : tex_run0;
+  return s == 0x56 ? tex_run56 : s == 0x55 ? tex_run55 : s == 0x65 ? tex_run65 : s == 0x66 ? tex_run66 : tex_run0;
 }
 
 static void raster(const Poly *q) {
@@ -773,12 +777,12 @@ static void raster(const Poly *q) {
       /* (texture places are in 1/4 texels) */
       int32_t u = (int32_t)((ul + dux * off) * 16384.0f), du = (int32_t)(dux * 16384.0f);
       int32_t v = (int32_t)((vl + dvx * off) * 16384.0f), dv = (int32_t)(dvx * 16384.0f);
-      uint32_t wm = (1u << tx->wl) - 1, hm = (1u << tx->hl) - 1;
+      uint32_t wm = (1u << tx->wl) - 1, hm = (1u << tx->hl) - 1, ts = 16u + tx->sh;
       int wl = tx->wl, clear = tx->clear;
       for (int x = x0; x < x1; x++, z += (uint32_t)da, s += ds, u += du, v += dv) {
         uint16_t zz = (uint16_t)(z >> 16);
         if (zz <= zb[x]) continue;
-        uint8_t t = tx->px[(((uint32_t)v >> 16) & hm) << wl | (((uint32_t)u >> 16) & wm)];
+        uint32_t i = (((uint32_t)v >> ts) & hm) << wl | (((uint32_t)u >> ts) & wm), t = TEX_AT(tx->px, i);
         if (clear && !t) continue;
         int k = s >> 19;
         uint16_t c = tx->pal[t];
@@ -974,12 +978,12 @@ static void raster_fx(const Poly *q) {
       /* (texture places are in 1/4 texels) */
       int32_t u = (ul + (int32_t)((int64_t)dux * off >> 15)) >> 2, du = dux >> 2;
       int32_t v = (vl + (int32_t)((int64_t)dvx * off >> 15)) >> 2, dv = dvx >> 2;
-      uint32_t wm = (1u << tx->wl) - 1, hm = (1u << tx->hl) - 1;
+      uint32_t wm = (1u << tx->wl) - 1, hm = (1u << tx->hl) - 1, ts = 16u + tx->sh;
       int wl = tx->wl, clear = tx->clear;
       for (int x = x0; x < x1; x++, z += (uint32_t)da, s += ds, u += du, v += dv) {
         uint16_t zz = (uint16_t)(z >> 16);
         if (zz <= zb[x]) continue;
-        uint8_t t = tx->px[(((uint32_t)v >> 16) & hm) << wl | (((uint32_t)u >> 16) & wm)];
+        uint32_t i = (((uint32_t)v >> ts) & hm) << wl | (((uint32_t)u >> ts) & wm), t = TEX_AT(tx->px, i);
         if (clear && !t) continue;
         int k = s >> 19;
         uint16_t c = tx->pal[t];

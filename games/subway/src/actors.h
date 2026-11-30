@@ -17,7 +17,7 @@ void anim_step(Anim *an, float dt);
 float anim_length(const Clip *c);
 bool anim_done(const Anim *an);   /* a clip that does not loop is at its end */
 
-enum { WHO_JAKE, WHO_TRICKY, WHO_FRESH, WHO_SPIKE, WHO_INSPECTOR, WHO_DOG };
+enum { WHO_JAKE, WHO_INSPECTOR, WHO_DOG };
 /* a model standing at `at` (its feet), turned by yaw about the upright (0: facing ahead, +z), leaning forward by
  * lean (radians, about its hips); light: 1 outside, less in a tunnel */
 void actor_draw(int who, const Anim *an, V3 at, float yaw, float lean, float light);

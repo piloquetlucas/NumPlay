@@ -4,9 +4,10 @@
 Lilita One (Juan Montoreano, SIL Open Font License 1.1) is the round, heavy
 lettering the game's own buttons and numbers look like. Its glyphs are
 rendered 4x supersampled with the baseline on a pixel boundary and kept as
-4-bit coverage, two pixels a byte (the launcher's fonts do the same). Each
-letter also comes grown by 1 and by 2 pixels all round and 1 more below: the
-game's lettering is white with a dark outline and a shadow, drawn in two.
+2-bit coverage, four pixels a byte (a heavy round font keeps its shape so). The
+game's lettering is white with a dark outline and a shadow, drawn in two: the
+outline is the letter grown by 1 or 2 pixels all round and 1 more below, which
+draw.c works out as it draws (glyph_grown), so it takes no room.
 
 (The logo is the game's own: tools/pack.py.)
 
@@ -85,7 +86,7 @@ def glyph(f, ch, spacing, outline=0):
                     g = np.maximum(g, np.roll(np.roll(a, dy, 0), dx, 1))
         a = np.maximum(g, np.roll(g, UP, 0))
     a = a.reshape(h // UP, UP, w // UP, UP).mean(axis=(1, 3))
-    q = np.clip(np.round(a * 15), 0, 15).astype(np.uint8)
+    q = np.clip(np.round(a * 3), 0, 3).astype(np.uint8)
     ys, xs = np.nonzero(q)
     if not len(ys):
         return None, round(adv)
@@ -109,11 +110,10 @@ def table(lines, name, f, spacing, outline):
         asc = max(asc, -oy)
         desc = max(desc, h + oy)
         flat = q.flatten().tolist()
-        if len(flat) % 2:
-            flat.append(0)
+        flat += [0] * (-len(flat) % 4)
         off = len(data)
-        for i in range(0, len(flat), 2):
-            data.append(flat[i] | flat[i + 1] << 4)
+        for i in range(0, len(flat), 4):
+            data.append(flat[i] | flat[i + 1] << 2 | flat[i + 2] << 4 | flat[i + 3] << 6)
         glyphs.append((w, h, ox, oy, adv, off))
     lines.append(f"static const uint8_t {name}_data[{len(data)}] = {{")
     for i in range(0, len(data), 24):
@@ -132,10 +132,7 @@ def fonts(lines):
         f = load(cap)
         asc, desc, n = table(lines, name, f, spacing, 0)
         total += n
-        for t in (1, 2):
-            total += table(lines, f"{name}_o{t}", f, spacing, t)[2]
-        lines.append(f"const Font {name} = {{{FIRST}, {LAST - FIRST + 1}, {asc}, {desc}, {name}_glyphs, {name}_data,")
-        lines.append(f"  {{{name}_o1_glyphs, {name}_o2_glyphs}}, {{{name}_o1_data, {name}_o2_data}}}};")
+        lines.append(f"const Font {name} = {{{FIRST}, {LAST - FIRST + 1}, {asc}, {desc}, {name}_glyphs, {name}_data}};")
         lines.append("")
         print(f"{name}: cap {cap}px, ascent {asc}, descent {desc}")
     return total

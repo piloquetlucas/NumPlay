@@ -14,7 +14,7 @@
 #ifdef SS_BENCH
 #include "../tests/bot.h"
 #endif
-#ifndef NP_PORT /* (another target: platform/port.mk names the app) */
+#if !defined(NP_PORT) && !defined(NP_MODULE) /* (another target names the app: platform/port.mk, NumPlay) */
 const char eadk_app_name[] __attribute__((section(".rodata.eadk_app_name"))) = "Subway Surfers";
 const uint32_t eadk_api_level __attribute__((section(".rodata.eadk_api_level"))) = 0;
 #endif
@@ -39,8 +39,10 @@ int main(void) {
   plat_begin();
   app_init();
   uint32_t prev = 0;
-  /* the game's 60 steps a second, drawn when caught up (at most 4 steps a drawing: slower models skip) */
+  /* the game's 60 steps a second (at most 4 before a drawing: slower models skip), drawn at most 30 times a second;
+   * the time left over is slept (the calculator's battery), until the next step or drawing is due */
   uint32_t next = plat_millis() * 3;   /* in thirds of a millisecond: 50 a step */
+  uint32_t next_draw = next;           /* (100 a drawing) */
   while (app_running) {
     int n = 0;
     uint32_t now = plat_millis() * 3, keys = plat_keys();
@@ -58,7 +60,14 @@ int main(void) {
     if (n) prev = keys;
     if (!app_running) break;
     if ((int32_t)(now - next) > 400) next = now;   /* far behind: do not rush */
-    if (n) {
+#ifdef SS_BENCH
+    bool due = true;
+#else
+    bool due = n && (int32_t)(now - next_draw) >= 0;
+#endif
+    if (due) {
+      next_draw += 100;
+      if ((int32_t)(now - next_draw) > 100) next_draw = now;
       uint32_t t0 = plat_millis();
       app_draw();
       uint32_t dt = plat_millis() - t0;
@@ -69,8 +78,10 @@ int main(void) {
       bench_run = app_in_run(), bench_dist = (uint32_t)run.dist, bench_polys = (uint32_t)r_count();
 #endif
       perf_frames++;
-    } else
-      plat_sleep(1);
+    }
+    /* (asleep until the next step: the keys are read with it) */
+    int32_t wait = (int32_t)(next - plat_millis() * 3) / 3;
+    if (wait > 0) plat_sleep((uint32_t)(wait > 50 ? 50 : wait));
   }
   return plat_end();
 }

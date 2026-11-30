@@ -62,7 +62,7 @@ typedef struct {
 
 static void sample(const Clip *c, float time, Bones *out) {
   int n = c->nframes, nb = c->nbones;
-  float f = time * (float)c->fps;
+  float f = time * (float)c->fps4 * 0.25f;
   int i0, i1;
   if (c->loop) {
     f -= (float)(int)(f / (float)n) * (float)n;
@@ -77,9 +77,13 @@ static void sample(const Clip *c, float time, Bones *out) {
     i1 = i0 + 1 >= n ? n - 1 : i0 + 1;
   }
   float a = f - (float)i0, b = 1 - a;
-  const int8_t(*q0)[4] = c->q + i0 * nb, (*q1)[4] = c->q + i1 * nb;
+  const int8_t(*q0)[3] = c->q + i0 * nb, (*q1)[3] = c->q + i1 * nb;
   for (int k = 0; k < nb; k++) {
-    float x = q0[k][0] * b + q1[k][0] * a, y = q0[k][1] * b + q1[k][1] * a, z = q0[k][2] * b + q1[k][2] * a, w = q0[k][3] * b + q1[k][3] * a;
+    float x0 = q0[k][0], y0 = q0[k][1], z0 = q0[k][2], x1 = q1[k][0], y1 = q1[k][1], z1 = q1[k][2];
+    float s0 = 16129 - x0 * x0 - y0 * y0 - z0 * z0, s1 = 16129 - x1 * x1 - y1 * y1 - z1 * z1;
+    float w0 = s0 > 0 ? __builtin_sqrtf(s0) : 0, w1 = s1 > 0 ? __builtin_sqrtf(s1) : 0;
+    float a1 = x0 * x1 + y0 * y1 + z0 * z1 + w0 * w1 < 0 ? -a : a;   /* (the short way round) */
+    float x = x0 * b + x1 * a1, y = y0 * b + y1 * a1, z = z0 * b + z1 * a1, w = w0 * b + w1 * a1;
     float l = x * x + y * y + z * z + w * w;
     float r = l > 1e-6f ? 1.0f / __builtin_sqrtf(l) : 0;
     out->q[k][0] = x * r, out->q[k][1] = y * r, out->q[k][2] = z * r, out->q[k][3] = w * r;
@@ -92,7 +96,7 @@ static void sample(const Clip *c, float time, Bones *out) {
   }
 }
 
-float anim_length(const Clip *c) { return (float)(c->loop ? c->nframes : c->nframes - 1) / (float)c->fps; }
+float anim_length(const Clip *c) { return (float)(c->loop ? c->nframes : c->nframes - 1) * 4 / (float)c->fps4; }
 
 void anim_play(Anim *an, const Clip *c, float t, float fade) {
   if (an->a == c) return;
@@ -144,8 +148,9 @@ static void draw_skin(const Model *m, const M34 *bw, float light) {
   M34 cm[MAXB], vw = view();
   V3 lb[MAXB];
   for (int i = 0; i < m->nbones; i++) {
-    const float *ib = m->ibind[i];
-    M34 inv = {{ib[0], ib[1], ib[2], ib[3], ib[4], ib[5], ib[6], ib[7], ib[8], ib[9], ib[10], ib[11]}};
+    const int16_t *ib = m->ibind[i];
+    M34 inv;
+    for (int k = 0; k < 12; k++) inv.m[k] = ib[k] * ((k & 3) == 3 ? IB_PLACE : IB_TURN);
     M34 s = mul(&bw[m->bone[i]], &inv);
     cm[i] = mul(&vw, &s);
     /* the light in the rest pose's frame (normals are kept at rest): the turn's transpose */
@@ -161,21 +166,28 @@ static void draw_skin(const Model *m, const M34 *bw, float light) {
   for (int pi = 0; pi < m->nparts; pi++) {
     const MPart *p = &m->parts[pi];
     const MV *q = m->v + p->v0;
+    /* (texture places: 0..255 across the full picture, in 1/4 of its texels for r_mesh) */
+    const Texture *tx = p->tex >= 0 ? r_tex[p->tex] : NULL;
+    float su = tx ? (float)(4 << (tx->wl + tx->sh)) * (1 / 255.0f) : 0, sv = tx ? (float)(4 << (tx->hl + tx->sh)) * (1 / 255.0f) : 0;
     for (int k = 0; k < p->nv; k++, q++) {
       V3 r = {q->x * 0.001f, q->y * 0.001f, q->z * 0.001f};
-      V3 v = ap(&cm[q->b0], r);
-      V3 L = lb[q->b0];
-      float d = q->nx * L.x + q->ny * L.y + q->nz * L.z;
-      if (q->w) {
-        float t = q->w * (1 / 256.0f);
-        V3 v2 = ap(&cm[q->b1], r);
-        V3 L2 = lb[q->b1];
-        float d2 = q->nx * L2.x + q->ny * L2.y + q->nz * L2.z;
+      int b0 = MV_B0(q->bw), w = MV_W(q->bw);
+      float nx = q->nx, ny = q->ny, nn = 16129 - nx * nx - ny * ny, nz = nn > 0 ? __builtin_sqrtf(nn) : 0;
+      if (MV_NZ(q->bw)) nz = -nz;
+      V3 v = ap(&cm[b0], r);
+      V3 L = lb[b0];
+      float d = nx * L.x + ny * L.y + nz * L.z;
+      if (w) {
+        float t = (float)w * (1 / 32.0f);
+        int b1 = MV_B1(q->bw);
+        V3 v2 = ap(&cm[b1], r);
+        V3 L2 = lb[b1];
+        float d2 = nx * L2.x + ny * L2.y + nz * L2.z;
         v.x += (v2.x - v.x) * t, v.y += (v2.y - v.y) * t, v.z += (v2.z - v.z) * t;
         d += (d2 - d) * t;
       }
       float s = amb + dif * (d > 0 ? d : 0);
-      rv[k] = (RV){v.x, v.y, v.z, q->u, q->v, (uint8_t)(s > 255 ? 255 : s), {0, 0, 0}};
+      rv[k] = (RV){v.x, v.y, v.z, (uint16_t)(q->u * su + 0.5f), (uint16_t)(q->v * sv + 0.5f), (uint8_t)(s > 255 ? 255 : s), {0, 0, 0}};
     }
     r_mesh(rv, p->nv, m->t + p->t0, p->nt, m->pal, p->tex);
   }
@@ -192,7 +204,7 @@ static void place_bones(const Anim *an, const M34 *root) {
   }
 }
 
-static const Model *const people[6] = {&model_jake, &model_tricky, &model_fresh, &model_spike, &model_inspector, &model_dog};
+static const Model *const people[3] = {&model_jake, &model_inspector, &model_dog};
 
 void actor_draw(int who, const Anim *an, V3 at, float yaw, float lean, float light) {
   if (!an->a) return;

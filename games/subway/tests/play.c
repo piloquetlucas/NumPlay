@@ -75,7 +75,7 @@ static void view(const char *spec, const char *out) {
   r_init(work);
   r_begin();
   r_camera(0, height, -dist, 0.05f, 300, 160, 120);
-  /* a clip by its name: the runner's, the Inspector's (who 4) or the dog's (who 5) */
+  /* a clip by its name: the runner's (who 0), the Inspector's (who 1) or the dog's (who 2) */
   static const struct { const char *n; const Clip *c[3]; } clips[] = {
     {"run", {&clip_runner_run, &clip_inspector_run, &clip_dog_run}}, {"jump", {&clip_runner_jump, &clip_inspector_jump, &clip_dog_jump}},
     {"hang", {&clip_runner_hang, &clip_inspector_jump, &clip_dog_jump}}, {"roll", {&clip_runner_roll, &clip_inspector_roll, &clip_dog_run}},
@@ -85,9 +85,10 @@ static void view(const char *spec, const char *out) {
   };
   const Clip *c = clips[0].c[0];
   for (unsigned i = 0; i < sizeof clips / sizeof clips[0]; i++)
-    if (!strcmp(anim, clips[i].n)) c = clips[i].c[who < 4 ? 0 : who - 3];
+    if (!strcmp(anim, clips[i].n)) c = clips[i].c[who >= 1 && who <= 2 ? who : 0];
   Anim an = {0};
   anim_play(&an, c, t, 0);
+  if (who < 0 || who > 2) who = 0;
   actor_draw(who, &an, (V3){0, 0, 0}, yaw, 0, 1);
   r_render(view_bg, NULL);
   char path[512];

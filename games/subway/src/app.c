@@ -94,8 +94,8 @@ static void end_run(void) {
 }
 
 /* ---------------------------------------------------------------- the shop's shelves */
-enum { TAB_UPGRADES, TAB_ITEMS, TAB_CHARS, TAB_BOARDS, TABS };
-static const char *const tab_names[TABS] = {"Upgrades", "Items", "Characters", "Boards"};
+enum { TAB_UPGRADES, TAB_ITEMS, TAB_BOARDS, TABS };   /* (only Jake runs: no shelf of characters) */
+static const char *const tab_names[TABS] = {"Upgrades", "Items", "Boards"};
 static const char *const upg_names[NUPG] = {"Jetpack", "Super Sneakers", "Coin Magnet", "2x Multiplier"};
 static const uint8_t upg_icons[NUPG] = {ICON_JETPACK, ICON_SNEAKERS, ICON_MAGNET, ICON_DOUBLE};
 static const char *const item_names[4] = {"Hoverboard", "Headstart", "Score Booster", "Mystery Box"};
@@ -104,7 +104,7 @@ static const char *const item_text[4] = {"A crash forgiven: OK in a run", "Fly a
 static const uint16_t item_price[4] = {300, 2000, 3000, 500};
 static const uint8_t item_icons[4] = {ICON_BOARD, ICON_HEADSTART, ICON_BOOSTER, ICON_MYSTERY};
 
-static int shop_rows(void) { return shop_tab == TAB_UPGRADES ? NUPG : shop_tab == TAB_ITEMS ? 4 : shop_tab == TAB_CHARS ? NCHARS : NBOARDS; }
+static int shop_rows(void) { return shop_tab == TAB_UPGRADES ? NUPG : shop_tab == TAB_ITEMS ? 4 : NBOARDS; }
 
 static void say(const char *s) {
   strncpy(note, s, sizeof note - 1);
@@ -151,10 +151,6 @@ static void shop_buy(void) {
         else if (r < 99) pg.boosters++, say("A score booster!");
         else pg.coins += 20000, say("JACKPOT! 20,000 coins");
       }
-      break;
-    case TAB_CHARS:
-      if (pg.chars & 1 << i) pg.character = (uint8_t)i, say("Selected");
-      else if (pay(char_price[i])) pg.chars |= (uint8_t)(1 << i), pg.character = (uint8_t)i, say("Unlocked!");
       break;
     default:
       if (pg.ownboards & 1 << i) pg.board = (uint8_t)i, say("Selected");
@@ -325,7 +321,7 @@ static void runner_anim(float dt) {
   if (title_scene()) {
     anim_play(an, &clip_runner_idle, 0, 0.25f);
   } else if (pl.dead) {
-    anim_play(an, hit_train ? &clip_runner_death_train : &clip_runner_death, 0, 0.06f);
+    anim_play(an, &clip_runner_death, 0, 0.06f);   /* (one fall for every crash: fewer clips to keep) */
   } else if (pl.fly > 0) {
     if (ev & EV_LEFT) anim_play(an, &clip_runner_fly_l, 0, 0.05f), an->ta = 0;
     else if (ev & EV_RIGHT) anim_play(an, &clip_runner_fly_r, 0, 0.05f), an->ta = 0;
@@ -346,22 +342,21 @@ static void runner_anim(float dt) {
     }
   } else {
     static const Clip *const once[] = {&clip_runner_jump, &clip_runner_land, &clip_runner_roll, &clip_runner_dodge_l, &clip_runner_dodge_r,
-                                       &clip_runner_stumble_l, &clip_runner_stumble_r, &clip_runner_salto, &clip_runner_intro};
-    bool super = pl.power[PW_SNEAKERS] > 0;
+                                       &clip_runner_stumble_l, &clip_runner_stumble_r};
     if (ev & EV_STUMBLE) anim_play(an, pl.x < LANE_X(pl.lane) ? &clip_runner_stumble_r : &clip_runner_stumble_l, 0, 0.05f);
-    else if (ev & EV_JUMP) anim_play(an, ev & EV_SUPER ? &clip_runner_salto : &clip_runner_jump, 0, 0.05f);
+    else if (ev & EV_JUMP) anim_play(an, &clip_runner_jump, 0, 0.05f);   /* (a super jump too: no salto kept) */
     else if (ev & EV_ROLL) {
       anim_play(an, &clip_runner_roll, 0, 0.05f);
       an->ta = 0;
     } else if (ev & EV_LAND && pl.roll <= 0) anim_play(an, &clip_runner_land, 0, 0.05f);
     else if (ev & EV_LEFT && pl.state != ST_AIR && pl.roll <= 0) anim_play(an, &clip_runner_dodge_l, 0, 0.06f);
     else if (ev & EV_RIGHT && pl.state != ST_AIR && pl.roll <= 0) anim_play(an, &clip_runner_dodge_r, 0, 0.06f);
-    if (!clip_in(an, once, 9) || anim_done(an)) {
+    if (!clip_in(an, once, 7) || anim_done(an)) {
       if (pl.roll > 0) anim_play(an, &clip_runner_roll, 0.3f, 0.1f);
       else if (pl.state == ST_AIR) anim_play(an, &clip_runner_hang, 0, an->a == &clip_runner_jump ? 0.1f : 0.2f);
-      else anim_play(an, super ? &clip_runner_super_run : &clip_runner_run, 0, 0.12f);
+      else anim_play(an, &clip_runner_run, 0, 0.12f);   /* (with the sneakers too) */
     }
-    if (an->a == &clip_runner_run || an->a == &clip_runner_super_run)
+    if (an->a == &clip_runner_run)
       rate = 0.9f + 0.35f * (pl.speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN);
   }
   anim_step(an, dt * rate);
@@ -379,7 +374,7 @@ static void runner_anim(float dt) {
 }
 
 static void draw_runner(void) {
-  int who = pg.character;
+  int who = WHO_JAKE;
   float lt = scene_light(pl.z);
   bool title = title_scene();
   float yaw = title ? 3.14159f : 0;
@@ -635,7 +630,7 @@ static void help_overlay(void) {
 }
 
 static void title_overlay(void) {
-  if (band(2, im_logo.h)) d_image(160 - im_logo.w / 2, 3, &im_logo);
+  if (band(2, 2 * im_logo.h)) d_image2(160 - im_logo.w, 3, &im_logo);   /* (kept at half its size) */
   /* the best score top left; coins and keys top right, on the game's dark plates */
   if (band(4, 52)) {
     int w = d_text_width(&font_mid, s_best) + 30;
@@ -821,7 +816,7 @@ static void shop_overlay(void) {
       x += w + 3;
     }
   }
-  bool preview = shop_tab == TAB_CHARS || shop_tab == TAB_BOARDS;
+  bool preview = shop_tab == TAB_BOARDS;
   int lw = preview ? 196 : 308;
   int n = shop_rows();
   for (int r = 0; r < 4 && shop_top + r < n; r++) {
@@ -864,13 +859,6 @@ static void shop_overlay(void) {
         }
         break;
       }
-      case TAB_CHARS:
-        strcpy(name, char_names[i]);
-        owned = pg.chars & 1 << i;
-        pic = owned ? (pg.character == i ? ICON_CHECK : ICON_STAR) : ICON_LOCK;
-        strcpy(sub, owned ? (pg.character == i ? "Running" : "OK: choose") : "");
-        if (!owned) fmt(price, char_price[i], true);
-        break;
       default:
         strcpy(name, board_names[i]);
         strcpy(sub, board_power[i]);
@@ -924,7 +912,7 @@ static void shop_background(void) {
 
 static void draw_shop(void) {
   r_begin();
-  if (shop_tab == TAB_CHARS || shop_tab == TAB_BOARDS) {
+  if (shop_tab == TAB_BOARDS) {
     /* a turning preview, on the right */
     r_camera(0, 0.75f, -2.6f, 0.06f, 240, 258, 136);
     float yaw = 3.14159f + clock * 0.9f;
@@ -936,14 +924,9 @@ static void draw_shop(void) {
       st[k] = (V3){s * 0.7f, 0, c * 0.7f};
     }
     r_poly(st, 8, 0x1A4F9A, P_NOHAZE, 0);
-    if (shop_tab == TAB_CHARS) {
-      anim_play(&a_shop, &clip_runner_idle, 0, 0);
-      actor_draw(shop_sel, &a_shop, (V3){0, 0, 0}, yaw, 0, 1);
-    } else {
-      anim_play(&a_shop, &clip_runner_board, 0, 0);
-      board_draw((V3){0, 0.05f, 0}, shop_sel, yaw, clock, 1);
-      actor_draw(pg.character, &a_shop, (V3){0, 0.23f, 0}, yaw, 0, 1);
-    }
+    anim_play(&a_shop, &clip_runner_board, 0, 0);
+    board_draw((V3){0, 0.05f, 0}, shop_sel, yaw, clock, 1);
+    actor_draw(WHO_JAKE, &a_shop, (V3){0, 0.23f, 0}, yaw, 0, 1);
   }
   r_render(shop_background, overlay);
 }

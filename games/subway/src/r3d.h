@@ -51,14 +51,17 @@ extern float r_haze0, r_haze1;
 extern float r_far;
 extern uint32_t r_haze_rgb;
 
-/* pictures laid on polygons: width and height are powers of two; index 0 can be see-through */
+/* pictures laid on polygons: width and height are powers of two; index 0 can be see-through. A picture is kept
+ * smaller than the places on it say (they count texels of the full picture): 2^sh of them to one of its own */
 typedef struct {
-  uint8_t wl, hl;          /* log2 of the width and height */
+  uint8_t wl, hl;          /* log2 of the width and height (its own texels) */
   uint8_t clear;           /* 1: index 0 is not drawn */
-  uint8_t pad;
-  const uint8_t *px;       /* palette indices, row by row */
+  uint8_t sh;              /* log2 of how much smaller it is than its places count */
+  const uint8_t *px;       /* palette indices (16 colours), row by row, two a byte: the first in the low 4 bits */
   const uint16_t *pal;     /* RGB565 */
 } Texture;
+/* texel i of a picture's px */
+#define TEX_AT(px, i) ((px)[(i) >> 1] >> (((i) & 1) << 2) & 15)
 extern const Texture *const r_tex[];   /* the game's textures, by number (data.c) */
 
 /* polygons: their corners in order (clockwise on the screen when seen from the front: the back is not

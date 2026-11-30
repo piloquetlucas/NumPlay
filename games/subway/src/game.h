@@ -130,7 +130,7 @@ int run_save_cost(void);       /* keys to be saved now */
 void run_bank(void);           /* the coins and the progress go to the save (the run's end, or Home) */
 
 /* ---------------------------------------------------------------- what is kept */
-#define NCHARS 4
+#define NCHARS 4                 /* (in the save: only Jake runs now) */
 #define NBOARDS 3
 #define NUPG 4
 typedef struct {
@@ -154,8 +154,6 @@ enum {
 #define MAXUPG 6
 float power_time(int pw);      /* how long a power-up lasts, with its upgrades */
 int upgrade_cost(int level);   /* to go up from this level, or 0 at the top */
-extern const char *const char_names[NCHARS];
-extern const uint32_t char_price[NCHARS];
 extern const char *const board_names[NBOARDS];
 extern const char *const board_power[NBOARDS];
 extern const uint32_t board_price[NBOARDS];

@@ -1,3 +1,6 @@
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("Os")   /* (once a step, not a pixel: small rather than fast) */
+#endif
 /* What is kept (save.h): coins, keys, the best score, items, upgrades, characters, boards and missions, in
  * subway.sav, and a copy of it in a Python script, subway_saves.py: installing apps from the NumWorks website
  * keeps only Python scripts, so the progress comes back from it when the file itself is gone. The copy is a
@@ -102,7 +105,7 @@ void save_load(void) {
     ok = true;
     plat_save(SAVE_NAME, &f, sizeof f);   /* back where it belongs */
   }
-  if (ok) pg = f.p;
+  if (ok) pg = f.p, pg.character = 0;   /* (only Jake runs now: a save with another one runs Jake) */
   else fresh();
 }
 

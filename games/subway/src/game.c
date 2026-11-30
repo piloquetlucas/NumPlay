@@ -1,3 +1,6 @@
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("Os")   /* (once a step, not a pixel: small rather than fast) */
+#endif
 /* The run (game.h): the runner's moves, what it runs into, coins and power-ups, the score, and the
  * missions and prices kept between runs. */
 #include <string.h>
@@ -27,8 +30,6 @@ Progress pg;
 Spark sparks[NSPARKS];
 static int next_spark;
 
-const char *const char_names[NCHARS] = {"Jake", "Tricky", "Fresh", "Spike"};
-const uint32_t char_price[NCHARS] = {0, 6000, 12000, 20000};
 const char *const board_names[NBOARDS] = {"Hoverboard", "Bouncer", "Daredevil"};
 const char *const board_power[NBOARDS] = {"The classic", "Super jump", "Speed up"};
 const uint32_t board_price[NBOARDS] = {0, 7500, 15000};

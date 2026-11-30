@@ -23,9 +23,10 @@ def _plane_quadric(p0, p1, p2):
     return np.outer(q, q) * area
 
 
-def decimate(pos, uv, bone, faces, target, uv_weight=4.0, bone_weight=0.02, lock=None):
+def decimate(pos, uv, bone, faces, target, uv_weight=4.0, bone_weight=0.02, lock=None, with_index=False):
     """pos (n,3), uv (n,2) or None, bone (n,) main bone of each corner or None, faces (m,3) corner indices.
-    Returns the faces left (their corner indices: corners are kept, some unused). lock: corners never moved."""
+    Returns the faces left (their corner indices: corners are kept, some unused). lock: corners never moved.
+    with_index: also which of the faces given each one was."""
     pos = np.asarray(pos, float)
     n = len(pos)
     faces = [tuple(int(c) for c in f) for f in faces]
@@ -187,7 +188,11 @@ def decimate(pos, uv, bone, faces, target, uv_weight=4.0, bone_weight=0.02, lock
         for p in touched:
             push_point(p)
     out = []
+    idx = []
     for fi, f in enumerate(faces):
         if alive[fi]:
             out.append([cur(c) for c in f])
+            idx.append(fi)
+    if with_index:
+        return np.array(out, int).reshape(-1, 3), idx
     return np.array(out, int)
