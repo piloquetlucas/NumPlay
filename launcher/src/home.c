@@ -1,205 +1,129 @@
-/* The home screen: a carousel of game cards. The selected card is large,
- * its neighbours peek in from the sides, and the card cycles through the
- * game's screenshots. The last card opens the settings. */
+/* The home screen: a still grid of games, like the calculator's own home screen. Nothing moves and
+ * nothing is drawn while no key is pressed: the screen is drawn once, then only the cells a key press
+ * changes, and between presses the app waits for the next key in the calculator's event loop (which
+ * sleeps the processor). Each game is a coloured tile with its initials, its name under it. The last
+ * cell opens the settings. */
 #include "ui.h"
-#include "live.h"
 #include "../../games/common/np_text.h"
 
-#define CARD_W 200
-#define CARD_H 152
-#define CARD_CX 160
-#define CARD_CY 103
-#define SPACING 184
-#define FRAME 4
-#define SHOT_MS 2600
-#define SLIDE_MS 520
+#define COLS 4
+#define HEADER_H 22
+#define CELL_W (SCREEN_W / COLS)
+#define CELL_H 72
+#define ROWS_SHOWN ((SCREEN_H - HEADER_H) / CELL_H)
+#define TILE 44
 
-#define SETTINGS_TOP 0x4A5163
-#define SETTINGS_BOTTOM 0x1C1F27
-#define SETTINGS_ACCENT 0x6C7A96
+#define BG 0xF4F4F4
+#define HEADER 0xFFB734
+#define INK 0x202124
+#define SELECT 0xFFB734
+#define SETTINGS_TILE 0x6C7A96
 
 typedef struct {
   int n;
-  int8_t item[NP_MAX_GAMES + 1]; /* game index, or -1 for the settings card */
-  int sel;
-  float pos;            /* scroll position, in cards */
-  int shot;             /* screenshot shown on the selected card */
-  float slide;          /* 0..1 while sliding to the next screenshot */
-  uint32_t shot_time;   /* ms spent on the current screenshot */
-  float badge;          /* play badge, 0..1 */
-  float zoom;           /* launch animation, 0..1 */
-  float intro;
+  int8_t item[NP_MAX_GAMES + 1]; /* game index, or -1 for the settings cell */
+  int sel, top;                  /* the selected cell, the first row shown */
 } home_t;
 
-static bool first_open = true;
-
-static uint32_t item_color(int game, int which) {
-  if (game < 0) return which == 0 ? SETTINGS_TOP : which == 1 ? SETTINGS_BOTTOM : SETTINGS_ACCENT;
+static int luma(uint32_t c) { return (int)(((c >> 16) & 0xFF) * 3 + ((c >> 8) & 0xFF) * 6 + (c & 0xFF)) / 10; }
+/* the game's top colour, or its accent or bottom one when that is too light for white initials */
+static uint32_t tile_color(int game) {
+  if (game < 0) return SETTINGS_TILE;
   const np_game_t *g = &np_games[game];
-  return which == 0 ? g->top : which == 1 ? g->bottom : g->accent;
+  if (luma(g->top) < 170) return g->top;
+  if (luma(g->accent) < 170) return g->accent;
+  return luma(g->bottom) < 170 ? g->bottom : gfx_lerp888(g->top, 0, 110);
 }
-
 static const char *item_title(int game) { return game < 0 ? T("Settings") : np_games[game].title; }
-/* under the name, the tagline; or, when the calculator's software gives apps too little RAM for the
- * game, how much it lacks */
-static const char *item_tagline(int game) {
-  if (game < 0) return T("Reset, uninstall, more");
-  uint32_t missing = np_game_ram_missing(game);
-  if (!missing) return np_games[game].tagline;
-  static char line[96];
-  char digits[8];
+
+/* a game's initials: the first letters of its first two words, or its first two letters, or a number as it is */
+static void initials(const char *s, char out[5]) {
   int n = 0;
-  for (uint32_t kb = (missing + 1023) / 1024; kb || !n; kb /= 10) digits[n++] = (char)('0' + kb % 10);
-  char *o = line;
-  for (const char *s = T("Needs "); *s;) *o++ = *s++;
-  while (n) *o++ = digits[--n];
-  for (const char *s = T(" KB more memory"); *s;) *o++ = *s++;
-  *o = 0;
-  return line;
-}
-
-static float absf(float v) { return v < 0 ? -v : v; }
-
-/* ---- drawing */
-static void draw_settings_art(int x, int y, int w, int h, int dim) {
-  uint32_t top = gfx_lerp888(0x59627A, 0, dim), bottom = gfx_lerp888(0x2A2F3B, 0, dim);
-  gfx_vgrad(x, y, w, h, top, bottom);
-  const np_icon_t *gear = &np_icon_gear;
-  if (w > gear->w + 8) gfx_icon(gear, x + (w - gear->w) / 2, y + (h - gear->h) / 2 - 2, 0xFFFF, 200 - dim / 2);
-}
-
-static void draw_card(home_t *h, int k, float d) {
-  int game = h->item[k];
-  float ad = absf(d);
-  float s = 1 - 0.26f * NP_MIN(ad, 1.5f);
-  float z = h->zoom;
-  float cx = CARD_CX + d * SPACING, cy = CARD_CY;
-  float w = CARD_W * s, hh = CARD_H * s;
-  float frame = FRAME * s, radius = 12 * s;
-  int dim = (int)(130 * NP_MIN(ad, 1.f));
-  if (k == h->sel && z > 0) {  /* launching: grow to the whole screen */
-    float e = ui_ease_in_out(z);
-    cx += (160 - cx) * e;
-    cy += (120 - cy) * e;
-    w += (SCREEN_W + 2 * frame - w) * e;
-    hh += (SCREEN_H + 2 * frame - hh) * e;
-    radius *= 1 - e;
+  if (*s >= '0' && *s <= '9') {
+    while (n < 4 && s[n] >= '0' && s[n] <= '9') out[n] = s[n], n++;
+    out[n] = 0;
+    return;
   }
-  int x = (int)(cx - w / 2), y = (int)(cy - hh / 2), iw = (int)w, ih = (int)hh;
-  if (x >= SCREEN_W || x + iw <= 0) return;
-  if (ad < 0.6f && z == 0) gfx_shadow(x, y + 5, iw, ih, (int)radius, 12, 120);
-  color_t frame_color = gfx_mix(0xFFFF, 0, dim >> 3);
-  gfx_rrect(x, y, iw, ih, (int)radius, frame_color, 256);
-  int fx = (int)frame, ir = NP_MAX((int)(radius - frame + 1), 0);
-  int ix = x + fx, iy = y + fx, iiw = iw - 2 * fx, iih = ih - 2 * fx;
-  if (game < 0) {
-    draw_settings_art(ix, iy, iiw, iih, dim);
-  } else {
-    const np_game_t *g = &np_games[game];
-    int shot = k == h->sel ? h->shot : 0;
-    gfx_clip_x0 = NP_MAX(ix, 0);
-    gfx_clip_x1 = NP_MIN(ix + iiw, SCREEN_W);
-    int off = k == h->sel ? (int)(ui_ease_in_out(h->slide) * iiw) : 0;
-    const uint8_t *px = ui_shot(game, shot);
-    const np_shot_t *sh = &g->shots[shot];
-    if (px) gfx_image(px, sh->palette, sh->ncolors, SHOT_W, SHOT_H, ix - off, iy, iiw, iih, 0, dim);
-    else gfx_fill(ix, iy, iiw, iih, gfx_rgb(gfx_lerp888(g->bottom, 0, dim)));
-    if (off) {
-      int next = (shot + 1) % g->nshots;
-      const uint8_t *px2 = ui_shot(game, next);
-      const np_shot_t *sh2 = &g->shots[next];
-      if (px2) gfx_image(px2, sh2->palette, sh2->ncolors, SHOT_W, SHOT_H, ix - off + iiw, iy, iiw, iih, 0, dim);
+  out[n++] = *s;
+  for (const char *c = s + 1; *c && *c != ' '; c++) /* NumDash: ND */
+    if (*c >= 'A' && *c <= 'Z') {
+      out[n++] = *c;
+      out[n] = 0;
+      return;
     }
-    gfx_clip_x0 = 0;
-    gfx_clip_x1 = SCREEN_W;
+  const char *sp = s;
+  while (*sp && *sp != ' ' && *sp != '-') sp++;
+  if (*sp && sp[1]) out[n++] = sp[1];
+  else if (s[1]) out[n++] = (char)(s[1] >= 'A' && s[1] <= 'Z' ? s[1] + 32 : s[1]);
+  out[n] = 0;
+}
+
+static void cell_box(const home_t *h, int k, int *x, int *y) {
+  *x = (k % COLS) * CELL_W;
+  *y = HEADER_H + (k / COLS - h->top) * CELL_H;
+}
+
+static void draw_cell(const home_t *h, int k) {
+  int x, y;
+  cell_box(h, k, &x, &y);
+  if (y + CELL_H <= gfx_y0 || y >= gfx_y1) return;
+  int game = h->item[k];
+  bool sel = k == h->sel;
+  if (sel) {
+    gfx_rrect(x + 2, y + 1, CELL_W - 4, CELL_H - 2, 8, 0xFFFF, 256);
+    gfx_rrect_outline(x + 2, y + 1, CELL_W - 4, CELL_H - 2, 8, 2, gfx_rgb(SELECT), 256);
   }
-  gfx_corners(ix, iy, iiw, iih, ir, frame_color);
-  /* play badge on the selected game (not on one there isn't the RAM for) */
-  if (k == h->sel && game >= 0 && h->badge > 0 && z == 0 && !np_game_ram_missing(game)) {
-    float b = ui_ease_out(h->badge);
-    int r = (int)(15 * b);
-    int bx = x + iw - 14, by = y + ih - 14;
-    gfx_circle(bx, by + 2, r + 2, 0, 60);
-    gfx_circle(bx, by, r + 2, 0xFFFF, 256);
-    gfx_circle(bx, by, r, gfx_rgb(item_color(game, 2)), 256);
-    if (b > 0.8f) gfx_icon(&np_icon_play, bx - 4, by - 6, 0xFFFF, (int)(256 * (b - 0.8f) * 5));
+  int tx = x + (CELL_W - TILE) / 2, ty = y + 5;
+  bool missing = game >= 0 && np_game_ram_missing(game);
+  gfx_rrect(tx, ty, TILE, TILE, 9, gfx_rgb(missing ? 0xB0B0B0 : tile_color(game)), 256);
+  if (game < 0) {
+    gfx_icon(&np_icon_gear, tx + (TILE - np_icon_gear.w) / 2, ty + (TILE - np_icon_gear.h) / 2, 0xFFFF, 256);
+  } else {
+    char ini[5];
+    initials(np_games[game].title, ini);
+    const np_font_t *f = gfx_text_width(&np_font_title, ini) <= TILE - 6 ? &np_font_title : &np_font_body;
+    gfx_text_center(f, tx + TILE / 2, ty + TILE / 2 + f->ascent / 2 - 1, ini, 0xFFFF, 256);
   }
+  /* the name, cut to the cell */
+  const char *title = item_title(game);
+  char line[24];
+  int n = 0;
+  while (title[n] && n < (int)sizeof line - 1) line[n] = title[n], n++;
+  line[n] = 0;
+  while (n > 1 && gfx_text_width(&np_font_small, line) > CELL_W - 6) line[--n] = 0, line[n - 1] = '.';
+  gfx_text_center(&np_font_small, x + CELL_W / 2, y + 64, line, gfx_rgb(INK), 256);
 }
 
 static void scene(void *ctx) {
   home_t *h = ctx;
-  /* background: the theme of the card in front, blended while scrolling */
-  int a = (int)h->pos;
-  if (a < 0) a = 0;
-  if (a > h->n - 1) a = h->n - 1;
-  int b = NP_MIN(a + 1, h->n - 1);
-  int t = (int)((h->pos - a) * 256);
-  t = NP_CLAMP(t, 0, 256);
-  uint32_t top = gfx_lerp888(item_color(h->item[a], 0), item_color(h->item[b], 0), t);
-  uint32_t bottom = gfx_lerp888(item_color(h->item[a], 1), item_color(h->item[b], 1), t);
-  if (live_active()) { /* a moving background (Backspace), Gabriel's port of NumVisuals' */
-    live_strip();
-  } else {
-    gfx_vgrad(0, 0, SCREEN_W, SCREEN_H, top, bottom);
-    /* a faint dot grid gives the background some texture */
-    for (int y = (gfx_y0 + 15) / 16 * 16 + 8 - 16; y < gfx_y1; y += 16) {
-      if (y < gfx_y0) continue;
-      for (int x = 8; x < SCREEN_W; x += 16) gfx_fill_alpha(x, y, 2, 1, 0xFFFF, 22);
+  gfx_fill(0, gfx_y0, SCREEN_W, gfx_y1 - gfx_y0, gfx_rgb(BG));
+  if (gfx_y0 < HEADER_H) {
+    gfx_fill(0, 0, SCREEN_W, HEADER_H, gfx_rgb(HEADER));
+    gfx_text_center(&np_font_body, SCREEN_W / 2, 15, "NumPlay", 0xFFFF, 256);
+    if (h->n > ROWS_SHOWN * COLS) { /* which rows are shown */
+      char pos[8];
+      int rows = (h->n + COLS - 1) / COLS, r = h->top + 1, i = 0;
+      if (r >= 10) pos[i++] = (char)('0' + r / 10);
+      pos[i++] = (char)('0' + r % 10);
+      pos[i++] = '/';
+      if (rows >= 10) pos[i++] = (char)('0' + rows / 10);
+      pos[i++] = (char)('0' + rows % 10);
+      pos[i] = 0;
+      gfx_text_right(&np_font_small, SCREEN_W - 8, 15, pos, 0xFFFF, 256);
     }
   }
-
-  float z = ui_ease_in_out(h->zoom);
-  int ui_alpha = (int)(256 * (1 - z));
-  /* header */
-  if (gfx_y0 < 26 && ui_alpha > 0) {
-    gfx_icon(&np_icon_logo, 12, 6, 0xFFFF, ui_alpha);
-    gfx_text(&np_font_body, 40, 18, "NumPlay", 0xFFFF, ui_alpha);
-    /* where we are in the carousel; with many cards the dots get closer */
-    int pitch = NP_MIN(10, 190 / (h->n + 1));
-    int dx = SCREEN_W - 10 - (h->n + 1) * pitch;
-    for (int i = 0; i < h->n; i++) {
-      float near = 1 - NP_MIN(absf(i - h->pos), 1.f);
-      int w = pitch - 4 + (int)(pitch * near);
-      gfx_rrect(dx, 11, w, 6, NP_MIN(3, w / 2), 0xFFFF, (int)((90 + 166 * near) * ui_alpha / 256));
-      dx += w + 4;
-    }
-  }
-  /* cards, far ones first */
-  int lo = NP_MAX((int)h->pos - 2, 0), hi = NP_MIN((int)h->pos + 2, h->n - 1);
-  for (int pass = 3; pass >= 0; pass--)
-    for (int k = lo; k <= hi; k++) {
-      float d = k - h->pos;
-      int ring = absf(d) < 0.5f ? 0 : absf(d) < 1.5f ? 1 : absf(d) < 2.5f ? 2 : 3;
-      if (ring == pass && (k == h->sel || z < 1)) draw_card(h, k, d);
-    }
-  if (ui_alpha <= 0) return;
-  /* screenshot progress under the card */
-  int front = (int)(h->pos + 0.5f);
-  front = NP_CLAMP(front, 0, h->n - 1);
-  float away = absf(h->pos - front);
-  int text_alpha = (int)(ui_alpha * NP_CLAMP(1 - away * 2.2f, 0.f, 1.f));
-  int game = h->item[front];
-  if (gfx_y1 > 180 && text_alpha > 0) {
-    if (game >= 0 && np_games[game].nshots > 1) {
-      int n = np_games[game].nshots, seg = 22, gap = 5;
-      int x0 = CARD_CX - (n * seg + (n - 1) * gap) / 2;
-      float progress = front == h->sel ? (h->slide > 0 ? 1.f : NP_MIN(h->shot_time / (float)SHOT_MS, 1.f)) : 0;
-      for (int i = 0; i < n; i++) {
-        int x = x0 + i * (seg + gap);
-        gfx_rrect(x, 185, seg, 4, 2, 0xFFFF, text_alpha * 70 / 256);
-        int fill = i < h->shot ? seg : i == h->shot ? (int)(seg * progress) : 0;
-        if (fill >= 4) gfx_rrect(x, 185, fill, 4, 2, 0xFFFF, text_alpha * 230 / 256);
-      }
-    }
-    /* who made the game, when it isn't ours: under the card */
-    if (game >= 0 && np_games[game].credit && np_games[game].nshots <= 1)
-      gfx_text_center(&np_font_small, CARD_CX, 193, np_games[game].credit, 0xFFFF, text_alpha * 150 / 256);
-    gfx_text_center(&np_font_title, CARD_CX, 213, item_title(game), 0xFFFF, text_alpha);
-    gfx_text_center(&np_font_body, CARD_CX, 231, item_tagline(game), 0xFFFF, text_alpha * 190 / 256);
-  }
+  int first = h->top * COLS, last = NP_MIN(h->n, (h->top + ROWS_SHOWN + 1) * COLS);
+  for (int k = first; k < last; k++) draw_cell(h, k);
 }
 
-/* ---- behaviour */
+/* draws only the rows of cell k */
+static void redraw_cell(home_t *h, int k) {
+  int x, y;
+  cell_box(h, k, &x, &y);
+  int y0 = NP_MAX(y, HEADER_H), y1 = NP_MIN(y + CELL_H, SCREEN_H);
+  if (y1 > y0) gfx_render(scene, h, y0, y1);
+}
+
 static int build_items(home_t *h) {
   h->n = 0;
   for (int i = 0; i < np_game_count && h->n < NP_MAX_GAMES; i++)
@@ -210,120 +134,49 @@ static int build_items(home_t *h) {
   return h->n;
 }
 
-static bool bg_loaded;
+static void keep_in_view(home_t *h) {
+  int row = h->sel / COLS;
+  if (row < h->top) h->top = row;
+  if (row >= h->top + ROWS_SHOWN) h->top = row - ROWS_SHOWN + 1;
+}
 
 int np_home(int *selected, bool returning) {
-  if (!bg_loaded) { /* once per run: the background chosen last time (before ui_init, which makes its tables) */
-    bg_loaded = true;
-    int m;
-    if (np_bg_load(&m)) live_set(m);
-  }
+  (void)returning;
   ui_init();
   home_t h = {0};
   build_items(&h);
-  /* the game played last, or else the first game there is: never Settings,
-   * unless it was just open or no game is left */
-  h.sel = 0;
+  /* the game played last, or else the first game there is */
   for (int k = 0; k < h.n; k++)
     if (h.item[k] == *selected) h.sel = k;
   if (*selected == -1) h.sel = h.n - 1;
-  if (h.n == 1) h.sel = 0;
-  h.pos = h.sel;
-  if (first_open) {
-    h.pos = h.sel + 1.2f;
-    first_open = false;
-  }
-  bool unzooming = returning && h.item[h.sel] == *selected && *selected >= 0;
-  if (unzooming) h.zoom = 1;
-  ui_keys_t keys = {np_keys(), 0, 0};  /* ignore keys still held from before */
-  uint32_t last = np_millis();
-  bool dirty = true, bar_dirty = false;
-  int result = -3;
+  keep_in_view(&h);
+  gfx_render(scene, &h, 0, SCREEN_H);
   for (;;) {
-    uint32_t now = np_millis();
-    float dt = NP_MIN((now - last) / 1000.f, 0.05f);
-    uint32_t elapsed = now - last;
-    last = now;
-    uint32_t pressed = ui_poll(&keys);
-    if (result == -3) {
-      int before = h.sel;
-      if (pressed & K_LEFT) h.sel = NP_MAX(h.sel - 1, 0);
-      if (pressed & K_RIGHT) h.sel = NP_MIN(h.sel + 1, h.n - 1);
-      if (h.sel != before) {
-        h.shot = 0;
-        h.slide = 0;
-        h.shot_time = 0;
-        h.badge = 0;
+    uint32_t pressed = ui_wait_key();
+    int before = h.sel, top = h.top;
+    if (pressed & K_LEFT) h.sel = h.sel > 0 ? h.sel - 1 : h.n - 1;
+    if (pressed & K_RIGHT) h.sel = h.sel < h.n - 1 ? h.sel + 1 : 0;
+    if (pressed & K_UP) h.sel = h.sel >= COLS ? h.sel - COLS : h.sel;
+    if (pressed & K_DOWN) h.sel = NP_MIN(h.sel + COLS, h.n - 1);
+    if (pressed & (K_HOME | K_BACK)) return -2;
+    if (pressed & K_OK) {
+      int item = h.item[h.sel];
+      if (item < 0) {
+        *selected = -1;
+        return -1;
       }
-      if ((pressed & K_OK) && (h.item[h.sel] < 0 || !np_game_ram_missing(h.item[h.sel]))) result = h.item[h.sel];
-      if (pressed & K_BACKSPACE) { /* the next background, then none */
-        live_next();
-        np_bg_save(live_mode());
-        if (!live_ready()) ui_init(); /* Tunnel's and Fire's bigger tables */
-        dirty = true;
-      }
-      if (pressed & (K_HOME | K_BACK)) return -2;
-    }
-    /* motion */
-    float pos = ui_approach(h.pos, (float)h.sel, dt, 0.075f);
-    bool moving = pos != h.pos;
-    if (moving) dirty = true;
-    h.pos = pos;
-    int game = h.item[h.sel];
-    bool settled = !moving;
-    if (settled && game >= 0 && result == -3) {
-      if (h.badge < 1) {
-        h.badge = NP_MIN(h.badge + dt / 0.22f, 1.f);
-        dirty = true;
-      }
-      if (np_games[game].nshots > 1) {
-        if (h.slide > 0) {
-          h.slide += elapsed / (float)SLIDE_MS;
-          if (h.slide >= 1) {
-            h.slide = 0;
-            h.shot = (h.shot + 1) % np_games[game].nshots;
-            h.shot_time = 0;
-          }
-          dirty = true;
-        } else {
-          uint32_t before = h.shot_time * 22 / SHOT_MS;
-          h.shot_time += elapsed;
-          if (h.shot_time >= SHOT_MS) h.slide = 0.0001f, dirty = true;
-          if (h.shot_time * 22 / SHOT_MS != before) bar_dirty = true;  /* only the progress bar moves */
-        }
+      if (!np_game_ram_missing(item)) {
+        *selected = item;
+        return item;
       }
     }
-    if (unzooming) {
-      h.zoom = NP_MAX(h.zoom - dt / 0.26f, 0.f);
-      unzooming = h.zoom > 0;
-      dirty = true;
-    }
-    if (result != -3) {
-      if (result == -1 || !settled) {
-        if (result == -1) {
-          *selected = -1;
-          return -1;
-        }
-      } else {
-        h.zoom = NP_MIN(h.zoom + dt / 0.24f, 1.f);
-        dirty = true;
-        if (h.zoom >= 1) {
-          ui_frame(scene, &h);
-          *selected = result;
-          return result;
-        }
-      }
-    }
-    if (live_active()) dirty = true; /* the background moves: every frame */
-    if (dirty) {
-      live_frame(now);
-      ui_frame(scene, &h);
-      dirty = bar_dirty = false;
-    } else if (bar_dirty) {
-      gfx_render(scene, &h, 176, 192);  /* the strip holding the progress bar */
-      bar_dirty = false;
+    if (h.sel == before) continue;
+    keep_in_view(&h);
+    if (h.top != top) {
+      gfx_render(scene, &h, 0, SCREEN_H);
     } else {
-      np_sleep(16);
+      redraw_cell(&h, before);
+      redraw_cell(&h, h.sel);
     }
   }
 }

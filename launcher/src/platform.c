@@ -29,6 +29,25 @@ void np_fill_screen(int x, int y, int w, int h, color_t c) {
   eadk_display_push_rect_uniform((eadk_rect_t){(uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h}, c);
 }
 
+/* Sleeps in the calculator's event loop until a key is pressed (held arrows repeat), and says which */
+uint32_t np_wait_key(void) {
+  for (;;) {
+    int32_t timeout = 0x7FFFFFFF;
+    eadk_event_t e = eadk_event_get(&timeout);
+    switch (e) {
+      case eadk_event_left: case eadk_event_four: return K_LEFT;
+      case eadk_event_right: case eadk_event_six: return K_RIGHT;
+      case eadk_event_up: case eadk_event_eight: return K_UP;
+      case eadk_event_down: case eadk_event_two: return K_DOWN;
+      case eadk_event_ok: case eadk_event_exe: case eadk_event_five: return K_OK;
+      case eadk_event_back: return K_BACK;
+      case eadk_event_backspace: return K_BACKSPACE;
+      case 6: case 8: return K_HOME; /* Home, On/Off */
+      default: break;
+    }
+  }
+}
+
 void np_wait_release(void) {
   while (eadk_keyboard_scan()) eadk_timing_msleep(10);
 }

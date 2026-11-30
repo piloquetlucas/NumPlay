@@ -2421,6 +2421,9 @@ int main(int argc, char *argv[]) {
     { extern void stats_frame(void); stats_frame(); }
 #endif
     present();
+    /* 30 frames a second at most: the rest of the frame, the calculator sleeps (battery) */
+    uint32_t spent = (uint32_t)(eadk_timing_millis() - now);
+    if (spent < 33) eadk_timing_msleep(33 - spent);
   }
   write_save();
 #if PLATFORM_DEVICE && !defined(HOST)

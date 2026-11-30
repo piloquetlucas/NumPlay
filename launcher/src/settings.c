@@ -62,10 +62,7 @@ static void scroll(list_t *l) {
 }
 
 static void draw_thumb(int game, int x, int y, int w, int h) {
-  const np_game_t *g = &np_games[game];
-  const uint8_t *px = ui_shot(game, 0);
-  if (px) gfx_image(px, g->shots[0].palette, g->shots[0].ncolors, SHOT_W, SHOT_H, x, y, w, h, 5, 0);
-  else gfx_rrect(x, y, w, h, 5, gfx_rgb(g->top), 256);
+  gfx_rrect(x, y, w, h, 5, gfx_rgb(np_games[game].top), 256);
 }
 
 static void pill(int x, int y, int w, const char *label, bool on, uint32_t color) {
@@ -304,7 +301,7 @@ static void wait_ok(dialog_t *d) {
   for (;;) {
     uint32_t p = ui_poll(&k);
     if (p & (K_OK | K_BACK | K_HOME)) return;
-    np_sleep(16);
+    np_sleep(30);
   }
 }
 
@@ -337,7 +334,7 @@ static bool hold_to_confirm(dialog_t *d) {
       ui_frame(dialog_scene, d);
       dirty = false;
     } else {
-      np_sleep(16);
+      np_sleep(30);
     }
   }
 }
@@ -424,7 +421,7 @@ void np_settings(void) {
       ui_frame(list_scene, &l);
       dirty = false;
     } else {
-      np_sleep(16);
+      np_sleep(30);
     }
   }
 }

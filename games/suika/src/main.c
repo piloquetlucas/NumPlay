@@ -694,10 +694,15 @@ int main(void) {
     if (now - tick > 100) tick = now - 100;
     for (; now - tick >= 20; tick += 20) sim(dir);
     if (now - saved > 10000) saved = now, save();
-    eadk_display_wait_for_vblank();
-    gfx_render(scene, 0, 0, SCREEN_H);
+    /* a still menu is drawn again only when a key changes it; play at 30 frames a second (the physics stay at
+     * fifty steps), and the rest of the frame the calculator sleeps (battery) */
+    static int drawn_ov = -1;
+    if (!ov || hit || drawn_ov != ov) {
+      gfx_render(scene, 0, 0, SCREEN_H);
+      drawn_ov = ov;
+    }
     uint32_t spent = (uint32_t)eadk_timing_millis() - now;
-    if (spent < 20) eadk_timing_msleep(20 - spent);
+    if (spent < 33) eadk_timing_msleep(33 - spent);
   }
   save();
   gfx_buf = their_strip;

@@ -493,15 +493,21 @@ class Calculator:
             self.rng ^= self.rng >> 17
             self.rng ^= (self.rng << 5) & 0xFFFFFFFF
             ret = self.rng
-        elif n == 23:  # event get
+        elif n == 23:  # event get: a key's press, then its repeats while held (as Epsilon: 300 ms, then 100)
             ret = 216  # Ion::Events::None
             s = self.keyboard_state()
-            for k in range(64):
-                if s >> k & 1:
-                    ret = k
-                    break
-            if ret == 216:
+            prev = getattr(self, "ev_prev", 0)
+            fresh = s & ~prev
+            self.ev_prev = s
+            if fresh:
+                ret = (fresh & -fresh).bit_length() - 1
+                self.ev_key, self.ev_next = ret, self.now_ms + 300
+            elif s >> getattr(self, "ev_key", 0) & 1 and self.now_ms >= getattr(self, "ev_next", 1e18):
+                ret = self.ev_key
+                self.ev_next = self.now_ms + 100
+            if ret == 216:  # (waiting for an event, the calculator sleeps)
                 self.now_ms += 10
+                self.slept_ms += 10
         elif n in (1,):
             ret = 128
         elif n == 2:

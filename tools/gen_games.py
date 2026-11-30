@@ -33,7 +33,7 @@ import json
 import os
 import re
 
-LAUNCHER_RAM = 96 * 1024  # the arena's own size; the launcher's screenshot cache takes what there is
+LAUNCHER_RAM = 16 * 1024  # the arena's own size: the launcher's strip buffer
 HEAD, TAIL = 0x3147504E, 0x444E4550
 
 
@@ -90,7 +90,6 @@ def main():
         return [f"extern const uint32_t np_{i}_begin[], np_{i}_end[];",
                 f"extern uint8_t np_{i}_data[], np_{i}_bss[];",
                 f"extern const uint8_t np_{i}_init[];",
-                f"extern const np_shot_t np_{i}_shots[];",
                 f"int np_{i}_main(void);"]
 
     def lists(g, prefix):
@@ -108,7 +107,7 @@ def main():
         return [f"  {{{c_str(i)}, {c_str(g['title'])}, {c_str(g['tagline'])}, {c_str(g.get('credit'))},",
                 f"   {g['top']}, {g['bottom']}, {g['accent']}, np_{i}_begin, np_{i}_end, np_{i}_main,",
                 f"   {r(f'np_{i}_data')}, {r(f'np_{i}_init')}, {z(s['data'])}, {r(f'np_{i}_bss')}, {z(s['bss'])},",
-                f"   np_{i}_shots, {len(g['shots'])}, {prefix}records, {prefix}progress, "
+                f"   {prefix}records, {prefix}progress, "
                 f"{g.get('heap', 0) if ram else est}}}"]  # (the calculator: its heap; the simulator: its size)
 
     if a.simulator:
@@ -189,7 +188,6 @@ def main():
                 f"    *({p}.init)"] + (
                ["    *(.rodata.np_roms)"] if roms else []) + (
                ["    *(.rodata.np_carts)"] if carts else []) + [
-                f"    KEEP(*({p}.shots))",
                 f"    KEEP(*({p}.zztail))",
                 f"    np_{i}_end = .;",
                 "  }"]

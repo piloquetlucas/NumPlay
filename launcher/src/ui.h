@@ -2,13 +2,10 @@
 #define NP_UI_H
 #include "gfx.h"
 
-#define SHOT_W 192
-#define SHOT_H 144
-
 /* Sets up the launcher's buffers in the arena (again after each game). */
 void ui_init(void);
-/* Decoded screenshot (palette indices), or NULL if it cannot be decoded. */
-const uint8_t *ui_shot(int game, int shot);
+/* Sleeps until a key is pressed: its K_* (held arrows repeat). */
+uint32_t ui_wait_key(void);
 
 /* Key presses with auto-repeat for held arrows. */
 typedef struct {

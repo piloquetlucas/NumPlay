@@ -348,7 +348,7 @@ bool np_matrices(const np_config_t *cfg) {
     if (sk != 255 && HIT(sk)) return true;
     if (frame % 600 == 0) status_bar(); /* the battery, now and then */
     if (!hit) {
-      np_sleep(16);
+      np_sleep(30);
       continue;
     }
     bool dirty = false;
