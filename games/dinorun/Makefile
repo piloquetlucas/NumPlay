@@ -1,6 +1,6 @@
 # Chrome Dino: output/dinorun.nwa on its own, output/module.o for NumPlay (see ../../tools/npmodule.py).
 #
-#   make build | check | host-test | sprites SHEET=100-offline-sprite.png (Chromium's, see tools/sprites.py)
+#   make build | check | test | sprites SHEET=100-offline-sprite.png (Chromium's, see tools/sprites.py)
 Q ?= @
 CC = arm-none-eabi-gcc
 NWLINK ?= npx --yes -- nwlink@1.0.0
@@ -14,7 +14,7 @@ LINK = -Wl,--relocatable -nostartfiles --specs=nano.specs -Wl,-e,main \
        -Wl,-u,eadk_app_name -Wl,-u,eadk_app_icon -Wl,-u,eadk_api_level \
        -Wl,--gc-sections -flinker-output=nolto-rel
 
-.PHONY: build check clean module sim-module host-test sprites
+.PHONY: build check clean module sim-module host-test host test sprites
 build: $(OUT)/dinorun.nwa
 $(OUT):
 	$(Q) mkdir -p $(OUT)
@@ -27,7 +27,7 @@ check: $(OUT)/dinorun.nwa
 	$(Q) $(NWLINK) nwa-bin $< $(OUT)/dinorun.bin
 	@echo "Chrome Dino installs as $$(wc -c < $(OUT)/dinorun.bin) bytes"
 clean:
-	$(Q) rm -rf $(OUT)
+	$(Q) rm -rf $(OUT) build
 
 module: $(OUT)/module.o
 $(OUT)/module.o: $(SRC) $(HEADERS) | $(OUT)
@@ -44,6 +44,24 @@ host-test: | $(OUT)
 	cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer \
 	  -DHOST -DPLATFORM_DEVICE=0 -Itests tests/test_dino.c -lm -o $(OUT)/host-test
 	$(OUT)/host-test
+
+# on a computer, with the sanitizers: Chrome's rules (tests/test_dino.c, on a stand-in eadk.h), then the app as a
+# whole: its save, random play and its frame pacing (tests/play.c)
+HOST_FLAGS = -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DPLATFORM_DEVICE=1 -DHOST \
+  $(shell $(NWLINK) eadk-cflags-simulator) -fsanitize=address,undefined -fno-sanitize-recover=undefined
+host: build/test_dino build/play
+build/test_dino: $(SRC) $(HEADERS) tests/test_dino.c tests/eadk.h Makefile
+	$(Q) mkdir -p build
+	$(Q) cc -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined \
+	  -fno-sanitize-recover=undefined -fno-omit-frame-pointer -DHOST -DPLATFORM_DEVICE=0 -Itests tests/test_dino.c -lm -o $@
+	@echo "HOST    $@"
+build/play: $(SRC) $(HEADERS) tests/play.c tests/host.h Makefile
+	$(Q) mkdir -p build
+	$(Q) cc $(HOST_FLAGS) tests/play.c -lm -o $@
+	@echo "HOST    $@"
+test: build/test_dino build/play
+	build/test_dino
+	build/play
 
 sprites:
 	python3 tools/sprites.py $(SHEET)

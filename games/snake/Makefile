@@ -40,7 +40,7 @@ $(BUILD_DIR):
 	$(Q) mkdir -p $@
 
 clean:
-	$(Q) rm -rf $(BUILD_DIR)
+	$(Q) rm -rf $(BUILD_DIR) build
 
 # NumPlay launcher: the app as a module (see ../../tools/npmodule.py) for the
 # calculator, and as a relocatable object for the simulator build.
@@ -54,6 +54,18 @@ $(BUILD_DIR)/sim-module.o: $(SRC) $(HEADERS) | $(BUILD_DIR)
 	$(Q) mkdir -p $(BUILD_DIR)/sim
 	$(Q) cc -std=c11 -O2 -fPIC $(shell $(NWLINK) eadk-cflags-simulator) -Dmain=np_snake_main -c $(SRC) -o $(BUILD_DIR)/sim/main.o
 	$(Q) ld -r $(BUILD_DIR)/sim/main.o -exported_symbol _np_snake_main -o $@
+
+# on a computer, with the sanitizers: the rules, the save, random play and the frame pacing (tests/play.c)
+HOST_FLAGS = -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DPLATFORM_DEVICE=1 -DHOST \
+  $(shell $(NWLINK) eadk-cflags-simulator) -fsanitize=address,undefined -fno-sanitize-recover=undefined
+.PHONY: host test
+host: build/play
+build/play: $(SRC) tests/play.c tests/host.h $(HEADERS) Makefile
+	$(Q) mkdir -p build
+	$(Q) cc $(HOST_FLAGS) tests/play.c -lm -o $@
+	@echo "HOST    $@"
+test: build/play
+	build/play
 
 # the other targets (platform/port.mk): make port TARGET=sdl, TARGET=ti84ce
 PORT_ID = snake

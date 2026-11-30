@@ -427,7 +427,9 @@ static void statue(snake_t *s) {
 
 static void eat(int k, apple_t *a) {
   snake_t *s = &S[k];
-  a->eat = 1, score++, s->grow++, lit_t = now;
+  a->eat = 1, score++, lit_t = now;
+  /* longer, while its ring of cells has room (and, crossing itself in Peaceful, a cell's count of it) */
+  if (s->len + s->grow < (MODE == M_PEACEFUL ? 4 * O_BODY : MAXN - 1)) s->grow++;
   if (a->kind) {
     for (int j = 0; j < 8; j++)
       if (&ap[j] != a && ap[j].live && !ap[j].eat && ap[j].kind == a->kind) s->hop = gate[a->kind - 1][1] = ap[j].p, ap[j].eat = 2;
@@ -1275,7 +1277,7 @@ int main(void) {
   if (d && n == sizeof V && d[0] == 'S' && d[1] == 2) {
     for (uint32_t i = 0; i < n; i++) ((uint8_t *)&V)[i] = d[i];
     for (int i = 0; i < NBEST; i++)
-      if (V.best[i] > MAXN) V.best[i] = 0;
+      if (V.best[i] > MAXN && i / 27 != M_PEACEFUL) V.best[i] = 0; /* (Peaceful scores past a full board) */
   }
   for (int i = 0; i < NOPT; i++)
     if (V.opt[i] >= OPT_N[i]) V.opt[i] = OPT_DEF[i];
@@ -1378,7 +1380,7 @@ int main(void) {
     if (state != S_PLAY && state != S_DIE && state != S_READY) prog = 0;
     /* the mouth opens on fruit just ahead, and shuts after a bite */
     snake_t *s = &S[0];
-    int h = s->body[s->hd], ahead = ((h & 255) + DX[s->ndir[s->hd] & 3]) | ((h >> 8) + DY[s->ndir[s->hd] & 3]) << 8;
+    int h = s->body[s->hd], ahead = ((h & 255) + DX[s->ndir[s->hd] & 3]) | ((h >> 8) + DY[s->ndir[s->hd] & 3]) * 256;
     mouth = 1 - (int)(now - chew_t) / 160.0f;
     for (int i = 0; i < 8; i++)
       if (ap[i].live && (ap[i].p == h || (ap[i].p == ahead && !ap[i].eat && prog > mouth))) mouth = ap[i].p == h ? 1 : prog;

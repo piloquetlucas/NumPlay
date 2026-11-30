@@ -759,7 +759,7 @@ static bool dense_now(void) { return pev == EV_DENSE && !pwarm && ptime; }
 static int next_centre(int prev, int wob) {
   static const uint8_t fac[3] = {100, 154, 218}, most[3] = {36, 90, 130};
   int g = gap_target() >> 8, lo = 24 + g / 2, hi = GY - 24 - g / 2;
-  int sp = dense_now() ? space * 174 >> 8 : space, f = imax(((sp - LW - 18) << 8) / imax(spd, spd0), 0);
+  int sp = dense_now() ? space * 174 >> 8 : space, f = (imax(sp - LW - 18, 0) << 8) / imax(spd, spd0);
   int room = imax(imin(g, gmin) - 12 - apex, 0) << 8, fall = room;
   for (int t = 1; t <= f; t++) fall += imin(grav * t, maxfall);
   int up = imin((room + f * (jump - 5 * grav)) * fac[diff] >> 16, most[diff]) - wob;
