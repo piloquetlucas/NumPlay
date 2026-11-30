@@ -92,8 +92,9 @@ extern uint8_t vl[VCY * VCZ * VCX];      /* light: sky light (low 4 bits), block
 extern uint8_t vbiome[VCZ * VCX];        /* biome of each column */
 extern int vc_x0, vc_y0, vc_z0;          /* world position of vc[0] */
 #define VC_I(x, y, z) (((y) * VCZ + (z)) * VCX + (x))
-/* 4 x 4 x 4 regions of the cache: 0 all air, 2 only water and air, 1 anything else (rays skip
- * the empty ones, and once in water, which sees through both, the water ones) */
+/* 4 x 4 x 4 regions of the cache: 0 all air; else the low 2 bits 2 only water and air, 1 anything else,
+ * and above them how high what is in it goes (1..4: its top row + 1). Rays skip the empty ones, those
+ * they go over, and once in water, which sees through both, the water ones */
 #define MCX (VCX / 4)
 #define MCY (VCY / 4)
 #define MCZ (VCZ / 4)
@@ -143,7 +144,8 @@ int item_dur(int id);
 int item_kind(int id);
 int item_count(const Stack *s);
 const char *item_label(int id);
-int item_icon(int id);   /* its sprite, -1 if none */
+int item_icon(int id);   /* its sprite (or ICON_CUBE, ICON_FLAT: data.h), -1 if none */
+int icon_texel(int ic, int u, int v);   /* (render.c) texel (u, v of 16) of an ICON_CUBE or ICON_FLAT; -1: see-through */
 int item_fuel(int id);
 int smelt_of(int id);
 int inv_add(Stack *inv, int n, int id, int count, int dmg);   /* what does not fit */
@@ -338,6 +340,7 @@ typedef struct {
   uint8_t last_world;   /* the world played last (its slot, 0: none): the title's backdrop */
   uint32_t plays;       /* worlds opened so far: each world keeps the count when it was last played */
   uint8_t keys[24];     /* the key of each action (A_*): the calculator's number for it, 255 none */
+  uint8_t view;         /* render distance: 0 tiny, 1 short, 2 normal (view_far) (added last: older records keep 1) */
 } Options;
 /* the actions keys are set to (KeyBinding), in the order of Minecraft's list: by category, then name */
 enum { A_ATTACK, A_PICK, A_USE, A_DROP, A_SLOT1, A_INVENTORY = A_SLOT1 + 9, A_PAUSE, A_JUMP, A_SNEAK, A_SPRINT,
@@ -347,6 +350,8 @@ void keys_reset(void);            /* the keys as they start */
 void keys_update(int seen);       /* keys saved by an older version (seen: its key sheet) brought up to date */
 #define KEY_SHEET 4       /* (2: jump and sneak on shift and alpha; 3: chat and commands; 4: OK mines, Back places) */
 extern Options opt;
+/* how far the view goes (blocks): Options' render distance */
+static inline float view_far(void) { return opt.view == 0 ? 12.0f : opt.view == 2 ? 19.0f : 16.0f; }
 extern int64_t world_seed;
 enum { WT_DEFAULT, WT_FLAT };
 extern uint8_t world_type;   /* the world type (WT_*): Default, or Superflat */
@@ -384,6 +389,15 @@ enum { GR_KEEP_INVENTORY = 1, GR_DAYLIGHT_CYCLE = 2, GR_MOB_SPAWNING = 4, GR_MOB
 #define rule(r) ((game_rules & (r)) != 0)
 
 /* ---------------------------------------------------------------- chat and commands (command.c) */
+/* Typing in the chat, and commands: NumBlocks.nwa only (NumPlay's has no room for them; its chat shows the
+ * game's messages) */
+#ifndef NB_CHAT
+#if NB_DIMS
+#define NB_CHAT 1
+#else
+#define NB_CHAT 0
+#endif
+#endif
 enum { CHAT_WHITE, CHAT_RED, CHAT_GREEN, CHAT_DARK_GREEN, CHAT_GRAY };
 void chat_add(const char *s, int color);   /* a line in the chat (gui.c) */
 void command_run(const char *line);        /* a line sent from the chat: a command ("/...") or said */
@@ -397,10 +411,23 @@ extern const uint16_t give_key[], give_id[];   /* Minecraft's id << 4 | data, an
 extern const int n_give;
 
 /* ---------------------------------------------------------------- drawing (render.c, hud.c) */
+/* The picture is traced at a third of the screen's resolution and shown at 3x (its 108 columns are 324
+ * screen columns: the outer 2 on each side are cut). (PS 2: 160 x 120 at 2x.) */
+#ifndef PS
+#define PS 3
+#endif
+#if PS == 2
 #define RW 160
 #define RH 120
+#define RX0 0
+#else
+#define RW 108
+#define RH 80
+#define RX0 2   /* screen columns cut at the left */
+#endif
 typedef struct { float x, y, z, yaw, pitch; } Camera;
 void render_frame(const Camera *c, uint32_t time_of_day);
+bool still_screen(void);   /* a screen that holds still (a menu, or the world paused under one) */
 /* the HUD and screens draw over each strip of the screen before it is sent */
 void hud_strip(uint16_t *buf, int y0, int rows);
 void camera_reset(void);

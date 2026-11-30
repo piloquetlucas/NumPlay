@@ -56,7 +56,7 @@ int block_boxes(int b, int x, int y, int z, int8_t (*o)[6]) {
         if (k == 3) q[3] = (int8_t)th;
         return 1;
       }
-    memcpy(o[0], blk_box[b][0], 6);
+    memcpy(o[0], blk_box_of(b)[0], 6);
     return 1;
   }
   if (m == M_FENCE || m == M_PANE) {
@@ -99,7 +99,7 @@ int block_boxes(int b, int x, int y, int z, int8_t (*o)[6]) {
   }
 #endif
   int n = blk_nbox[b];
-  memcpy(o, blk_box[b], (size_t)n * 6);
+  memcpy(o, blk_box_of(b), (size_t)n * 6);
   return n;
 }
 
@@ -140,7 +140,7 @@ static int block_cboxes(int x, int y, int z, float *b) {
   }
   if (is_gate(s)) {   /* (BlockFenceGate.getCollisionBoundingBox: none open; shut, its outline 1.5 high) */
     if (open_gate(s)) return 0;
-    const int8_t *q = blk_box[s][0];
+    const int8_t *q = blk_box_of(s)[0];
     b[0] = x + q[0] / 16.0f, b[1] = (float)y, b[2] = z + q[2] / 16.0f, b[3] = x + q[3] / 16.0f, b[4] = y + 1.5f,
     b[5] = z + q[5] / 16.0f;
     return 1;

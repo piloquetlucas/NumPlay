@@ -758,6 +758,7 @@ int main(void) {
     CHECK(pl.hit_face < 0 && !entity_looked_at(3, 1e9f));
     plat_remove_prefix("ut10");
   }
+#if NB_CHAT   /* (NumBlocks.nwa only) */
   {
     /* commands: what they do; most need cheats */
     extern uint32_t game_time;
@@ -832,6 +833,7 @@ int main(void) {
     CHECK(command_complete("/time set ", 1, &at, o, sizeof o) && !strcmp(o, "night"));
     delete_world(1);
   }
+#endif
   {
     /* fire: lit on stone it goes out; by planks it spreads and burns them; flint and steel lights it */
     world_new(0, "ut12");

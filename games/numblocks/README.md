@@ -12,7 +12,8 @@ Minecraft 1.8.8 on your NumWorks calculator. NumBlocks isn't a look-alike: it fo
 - **Building:** 250 kinds of blocks, doors, beds to sleep through the night, stairs, torches that light up caves, flowing water and lava, farms that grow.
 - **Fire:** light it with flint and steel. It spreads and burns wood, leaves and wool, like in 1.8.
 - **Creative mode:** fly, every block and item, break things at once, and search for any block.
-- **Commands:** /gamemode, /give, /time, /weather, /tp and more, with cheats on (Allow Cheats, or Open to LAN).
+- **Commands:** /gamemode, /give, /time, /weather, /tp and more, with cheats on (Allow Cheats, or Open to LAN). In `NumBlocks.nwa`: NumPlay's has no room for the chat and commands.
+- **Smooth on the calculator:** the 3D view is traced at a third of the screen's resolution and shown at 3x, at most 30 frames a second (the rest of the time the calculator sleeps), and Options has a Render Distance (Tiny, Short, Normal) for more speed or a longer view.
 - **Your worlds:** keep several, give them names, and they save as you play and when you quit. A copy also goes into `numblocks_saves.py`, so installing the game again doesn't erase them.
 - **The Nether, the End and villages:** in `NumBlocks.nwa`, the app on its own (see below).
 - **Not in yet:** redstone circuits and pistons, enchanting and brewing.

@@ -4,7 +4,7 @@
 #   make            output/numblocks.nwa
 #   make check      link it like the calculator does (output/numblocks.bin)
 #   make host       build/play: the game on a computer, for tests and screenshots
-#   make data       src/data.c from Minecraft 1.8.8's client.jar (CLIENT_JAR=path)
+#   make data       src/data.c from Minecraft 1.8.8's client.jar (CLIENT_JAR=path), made smaller (tools/shrink.py)
 #   make structs    src/gen_struct_data.h from 1.8.8's decompiled structure classes (MCP_DIR=path)
 Q ?= @
 CC = arm-none-eabi-gcc
@@ -71,13 +71,19 @@ build/np_load: $(GAME) src/plat_host.c tests/np_load.c $(HEADERS)
 build/structs_test: $(GAME_DIMS) src/plat_host.c tests/structs.c $(HEADERS)
 	$(Q) mkdir -p build
 	$(Q) cc $(HOST_FLAGS) -DNB_DIMS=1 $(GAME_DIMS) src/plat_host.c tests/structs.c -lm -o $@
-test: build/unit build/unit_np build/dims_test build/np_load build/structs_test
+# NumPlay's: its tables made small (tools/shrink.py), the regions rays skip, the light as the cache moves, menus
+# drawn only when they change, older options, random keys (fast.c)
+build/fast_test: $(GAME) src/plat_host.c tests/fast.c $(HEADERS)
+	$(Q) mkdir -p build
+	$(Q) cc $(HOST_FLAGS) $(GAME) src/plat_host.c tests/fast.c -lm -o $@
+test: build/unit build/unit_np build/dims_test build/np_load build/structs_test build/fast_test
 	@mkdir -p build/unit-saves
 	./build/unit
 	./build/unit_np
 	./build/dims_test
 	./build/np_load
 	./build/structs_test
+	./build/fast_test
 # every pixel traced: the reference the adaptive picture is checked against
 build/play_ref: $(GAME_DIMS) src/plat_host.c tests/play.c $(HEADERS)
 	$(Q) mkdir -p build
@@ -88,6 +94,7 @@ data:
 	python3 tools/blocks.py --header > src/blocks.h
 	python3 tools/items.py --header > src/items.h
 	python3 tools/pack.py $(CLIENT_JAR)
+	python3 tools/shrink.py src/data.c src/data_dims.c
 
 MCP_DIR ?= mcp
 structs:
@@ -118,4 +125,4 @@ PORT_NAME = NumBlocks
 PORT_SRC = src/main.c src/world.c src/edits.c src/render.c src/player.c src/phys.c src/inv.c src/entity.c src/mob.c src/tick.c src/gui.c src/hand.c src/save.c src/names.c src/command.c src/gen.c src/data_dims.c src/dims.c src/end.c src/plat_eadk.c
 PORT_FLAGS = -DNB_DIMS=1
 PORT_CE = ce
-include ../../platform/port.mk
+-include ../../platform/port.mk

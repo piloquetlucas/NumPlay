@@ -18,10 +18,9 @@ void particles_break(int x, int y, int z, int b) {
   for (int k = 0; k < 12; k++) {
     Particle *p = &parts[rnd(N_PART)];
     int u = rnd(16), v = rnd(16);
-    uint8_t q = tex_px[tex][(v * 16 + u) >> 1];
-    int i = (u & 1) ? q >> 4 : q & 15;
+    int i = tex_at(tex, u, v);
     if (!i && (tex_flags[tex] & 0x20)) continue;
-    p->c = tex_pal[tex][i];
+    p->c = TEX_COL(tex, i);
     if (i >= (tex_flags[tex] & 0x1F)) p->c = 0x5CA9;   /* (tinted: a grass green) */
     p->x = x + 0.2f + rndf() * 0.6f, p->y = y + 0.2f + rndf() * 0.6f, p->z = z + 0.2f + rndf() * 0.6f;
     p->vx = (p->x - x - 0.5f) * 0.3f + (rndf() - 0.5f) * 0.1f;

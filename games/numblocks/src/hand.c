@@ -203,7 +203,7 @@ void hand_frame(void) {
         memcpy(box[0], cube, sizeof cube), nbox = 1;
       } else
         for (int b = 0; b < nbox; b++)
-          for (int c = 0; c < 6; c++) box[b][c] = blk_box[id][b][c];
+          for (int c = 0; c < 6; c++) box[b][c] = blk_box_of(id)[b][c];
     } else {
       kind = H_ITEM, nbox = 1;
       icon = id == I_FISHING_ROD && bobber() ? SP_FISHING_ROD_CAST : item_icon(id);   /* (the line out) */
@@ -296,11 +296,12 @@ static inline uint16_t shade(uint16_t c, int s) {
   return (uint16_t)(rb | g);
 }
 static inline int sprite_texel(int id, int u, int v) {   /* -1: see-through */
+  if (id & (ICON_CUBE | ICON_FLAT)) return icon_texel(id, u, v);
   int w = spr_w[id], h = spr_h[id];
   u = u * w >> 4, v = v * h >> 4;
   const uint8_t *s = spr_px + spr_off[id] + v * ((w + 1) / 2);
   int i = (u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15;
-  return i ? SPR_PAL(id)[i] : -1;
+  return i ? SPR_COL(id, i) : -1;
 }
 static inline int clamp15(float x) { int i = (int)x; return i < 0 ? 0 : i > 15 ? 15 : i; }   /* (below 0 is 0 anyway) */
 

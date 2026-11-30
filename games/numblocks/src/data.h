@@ -1,6 +1,7 @@
 /* Made by tools/pack.py: textures and block tables (see data.c; NumBlocks.nwa: data_dims.c). */
 #ifndef NB_DATA_H
 #define NB_DATA_H
+#include <stdbool.h>
 #include <stdint.h>
 #include "blocks.h"
 
@@ -10,15 +11,19 @@
 #define NTEX 217
 #endif
 /* tex_flags: bits 0-4, the first palette index tinted by the biome (16: none); 0x20: has see-through texels */
-extern const uint8_t tex_px[NTEX][128];
-extern const uint16_t tex_pal[NTEX][16];
+extern const uint8_t tex_px[NTEX][32];   /* 8 x 8 texels, 4 bits each (tools/shrink.py): tex_at */
+extern const uint16_t gpal[256];   /* the textures' and the sprites' colours (tools/shrink.py) */
+extern const uint8_t tex_pal[NTEX][16];   /* (gpal's) */
+#define TEX_COL(tex, i) (gpal[tex_pal[tex][i]])
 extern const uint8_t tex_flags[NTEX];
 
 /* faces: -Y +Y -Z +Z -X +X */
 extern const uint8_t blk_tex[B_N][6];
 extern const uint8_t blk_model[B_N], blk_light[B_N], blk_flags[B_N], blk_tool[B_N];
 extern const uint8_t blk_nbox[B_N];   /* how many boxes it is made of (0: a whole cube) */
-extern const int8_t blk_box[B_N][2][6];   /* the boxes, sixteenths: x0 y0 z0 x1 y1 z1 */
+extern const int8_t box_set[][2][6];   /* boxes, sixteenths: x0 y0 z0 x1 y1 z1 (each different pair once) */
+extern const uint8_t blk_bi[B_N];
+#define blk_box_of(b) (box_set[blk_bi[b]])   /* the boxes of block b */
 extern const uint8_t blk_front[B_N];   /* the texture of its front (0: none) */
 extern const uint8_t blk_level[B_N], blk_hard[B_N], blk_id[B_N], blk_meta[B_N];
 /* blk_flags: bits 0-2 the tint (1 grass, 2 foliage, 3 spruce, 4 birch, 5 water, 6 lily pad) */
@@ -27,6 +32,17 @@ extern const int8_t biome_temp[256];   /* temperature x 50 */
 extern const uint8_t biome_rain[256];   /* 1: it rains (or snows), 2: a snowy biome */
 /* rain and snow: runs down a texel column {row, column, length, alpha}, by row; idx: the first run at or below a row */
 extern const uint8_t rain_run[][4], snow_run[][4], rain_idx[257], snow_idx[257];
+/* texel (u, v) of a texture, u and v 0..15 as Minecraft's 16 x 16 (kept at 8 x 8) */
+static inline __attribute__((always_inline)) int tex_at(int tex, int u, int v) {
+  uint8_t p = tex_px[tex][(v >> 1) * 4 + (u >> 2)];
+  return (u & 2) ? p >> 4 : p & 15;
+}
+/* the clouds' map: 128 x 128 cells (two of Minecraft's 12-block cells across), a bit each */
+extern const uint8_t clouds[128 * 128 / 8];
+static inline bool cloud_at(int ix, int iz) {
+  ix = (ix >> 1) & 127, iz = (iz >> 1) & 127;
+  return clouds[(iz * 128 + ix) >> 3] >> (ix & 7) & 1;
+}
 #define BF_OPAQUE 8
 #define BF_SOLID 16
 #define BF_TINT 7
@@ -251,9 +267,15 @@ extern const uint8_t rain_run[][4], snow_run[][4], rain_idx[257], snow_idx[257];
 
 extern const uint8_t spr_px[], spr_w[], spr_h[], spr_alpha[];
 extern const uint16_t spr_off[];
-extern const uint16_t spr_pals[], spr_po[];
-#define SPR_PAL(i) (spr_pals + spr_po[i])   /* sprite i's colours, from 1 (0 is see-through) */
-extern const uint16_t blk_icon[B_N];   /* sprite of its icon */
+extern const uint8_t spr_pals[];   /* (gpal's) */
+extern const uint16_t spr_po[];
+#define SPR_PAL(i) (spr_pals + spr_po[i])   /* sprite i's colours (gpal's), from 1 (0 is see-through) */
+#define SPR_COL(i, k) (gpal[SPR_PAL(i)[k]])
+/* spr_alpha bit 2: an icon kept at half its size (8 x 8, tools/shrink.py), drawn at twice that */
+#define SPR_HALF(i) (spr_alpha[i] & 2)
+extern const uint16_t blk_icon[B_N];   /* sprite of its icon, or one made from its textures: */
+#define ICON_CUBE 0x4000   /* | block: a whole block, its top and two sides (render.c, icon_texel) */
+#define ICON_FLAT 0x8000   /* | block: a plant, its texture */
 #define SP_HOTBAR 0
 #define SP_HOTBAR_SEL 1
 #define SP_CROSSHAIR 2
@@ -321,7 +343,11 @@ extern const uint16_t it_place[IT_N];   /* the block it places (255: none) */
 #else
 extern const uint8_t it_place[N_ITEMS];   /* the block it places (255: none) */
 #endif
-typedef struct { uint16_t out; uint8_t n, w, h; uint16_t in[9]; } Recipe;   /* w 0: shapeless, h of them */
+/* w 0: shapeless, h of them; its ingredients rc_ing[rc_pool[at + k]] (tools/shrink.py): RC_IN */
+typedef struct { uint16_t out; uint8_t n, w, h; uint16_t at; } Recipe;
+extern const uint8_t rc_pool[];
+extern const uint16_t rc_ing[];
+#define RC_IN(rc, k) (rc_ing[rc_pool[(rc)->at + (k)]])
 #if NB_DIMS
 #define N_RECIPES 229
 #else
@@ -338,7 +364,7 @@ extern const uint16_t group_planks[];   /* ends with 0xFFFF */
 extern const uint16_t group_wool[];   /* ends with 0xFFFF */
 extern const uint16_t group_log[];   /* ends with 0xFFFF */
 extern const uint16_t group_sapling[];   /* ends with 0xFFFF */
-extern const uint8_t skin_px[][1024];   /* mob skins, 64 x 32 */
+extern const uint8_t skin_px[][256];   /* mob skins, 64 x 32 kept at 32 x 16 (tools/shrink.py) */
 extern const uint16_t skin_pal[][16];
 enum { SKIN_ZOMBIE, SKIN_SKELETON, SKIN_CREEPER, SKIN_SPIDER, SKIN_PIG, SKIN_COW, SKIN_SHEEP, SKIN_SHEEP_FUR, SKIN_CHICKEN };
 extern const uint8_t cracks[10][32];   /* destroy stages, 1 bit a texel */

@@ -9,15 +9,17 @@
  * draws them; glass, plants and water let the ray go on through their
  * see-through texels. The sky has its gradient, the sun or the moon, and
  * Minecraft's flat clouds at y = 128. */
-#pragma GCC optimize ("O2")  /* (drawn every frame: fast, while the rest of the game is built small) */
+/* (what runs for every pixel is built fast (HOT), the rest small) */
+#define HOT __attribute__((optimize("O2")))
+#define INLINE inline __attribute__((always_inline))   /* (inlined into what is HOT too, whose options differ) */
 #include <math.h>
 #include "nb.h"
 
-#define SR 4                       /* picture rows per strip (8 screen rows) */
-#define STRIP_N (SCREEN_W * SR * 2)
-/* the strip sent to the screen: on render_frame's stack (the calculator gives apps 32 KB of it, the
- * game uses a few), not in the RAM that calculator software since 23.2 gives apps (148928 bytes) */
-static uint16_t *strip;
+#define SR 4                       /* picture rows traced at a time */
+#define SUB 2                      /* picture rows a strip sent to the screen shows (SUB * PS screen rows) */
+#define STRIP_N (SCREEN_W * SUB * PS)
+/* (the strip sent to the screen is on render_frame's stack (the calculator gives apps 32 KB of it, the
+ * game uses a few), not in the RAM that calculator software since 23.2 gives apps (148928 bytes)) */
 
 /* per frame */
 static float ox, oy, oz;           /* camera, cache coordinates */
@@ -46,12 +48,14 @@ static float cam_fr[3][2];       /* from the eye to its cell's sides: [axis][0 l
 
 static const float TAN_V = 0.70020754f;   /* 70 degree vertical field of view */
 #define TAN_H (TAN_V * (float)RW / (float)RH)
+#ifndef MAX_T
 #define MAX_T 19.0f
+#endif
 
-static inline int r5(uint16_t c) { return (c >> 11) << 3 | (c >> 13); }
-static inline int g6(uint16_t c) { return ((c >> 5) & 63) << 2 | ((c >> 9) & 3); }
-static inline int b5(uint16_t c) { return (c & 31) << 3 | ((c >> 2) & 7); }
-static inline uint16_t pack(int r, int g, int b) {
+static INLINE int r5(uint16_t c) { return (c >> 11) << 3 | (c >> 13); }
+static INLINE int g6(uint16_t c) { return ((c >> 5) & 63) << 2 | ((c >> 9) & 3); }
+static INLINE int b5(uint16_t c) { return (c & 31) << 3 | ((c >> 2) & 7); }
+static INLINE uint16_t pack(int r, int g, int b) {
   if (r > 255) r = 255;
   if (g > 255) g = 255;
   if (b > 255) b = 255;
@@ -66,12 +70,9 @@ unsigned long st_steps, st_texels, st_jumps, st_pixels, st_dis, st_k0, st_fpfail
 #endif
 
 /* ---------------------------------------------------------------- texels */
-static inline int texel(int tex, int u, int v) {
-  uint8_t p = tex_px[tex][(v * 16 + u) >> 1];
-  return (u & 1) ? p >> 4 : p & 15;
-}
+static INLINE int texel(int tex, int u, int v) { return tex_at(tex, u, v); }
 
-static uint16_t tint_of(int b, int col) {
+static HOT uint16_t tint_of(int b, int col) {
   int biome = vbiome[col];
   switch (blk_flags[b] & BF_TINT) {
     case 1: return biome_grass[biome];
@@ -85,19 +86,19 @@ static uint16_t tint_of(int b, int col) {
 }
 
 /* the colour of a texel (RGB565), or -1 if it is see-through */
-static inline __attribute__((always_inline)) int texel565(int b, int tex, int u, int v, int col) {
+static INLINE int texel565(int b, int tex, int u, int v, int col) {
   ST(st_texels++);
   int t = texel(tex, u, v);
   int fl = tex_flags[tex];
   if (!t && (fl & 0x20)) return -1;
-  uint16_t c = tex_pal[tex][t];
+  uint16_t c = TEX_COL(tex, t);
   if (t >= (fl & 0x1F)) {
     uint16_t k = tint_of(b, col);
     c = pack(r5(c) * r5(k) >> 8, g6(c) * g6(k) >> 8, b5(c) * b5(k) >> 8);
   }
   return c;
 }
-static inline int texel_rgb(int b, int tex, int u, int v, int col, int *r, int *g, int *bl) {
+static INLINE int texel_rgb(int b, int tex, int u, int v, int col, int *r, int *g, int *bl) {
   int c = texel565(b, tex, u, v, col);
   if (c < 0) return -1;
   *r = r5((uint16_t)c);
@@ -117,13 +118,13 @@ static uint16_t end_sky(float dx, float dy, float dz) {
   else if (ay >= az) m = ay, u = dx, v = dz;
   else m = az, u = dx, v = dy;
   int tu = (int)((u / m + 1) * 128) & 15, tv = (int)((v / m + 1) * 128) & 15;
-  uint16_t c = tex_pal[TX_END_SKY][texel(TX_END_SKY, tu, tv)];
+  uint16_t c = TEX_COL(TX_END_SKY, texel(TX_END_SKY, tu, tv));
   return pack(r5(c) * 40 >> 8, g6(c) * 40 >> 8, b5(c) * 40 >> 8);
 }
 #else
 #define CLOUDS opt.clouds
 #endif
-static __attribute__((noinline)) uint16_t sky(float dx, float dy, float dz, float len) {
+static HOT __attribute__((noinline)) uint16_t sky(float dx, float dy, float dz, float len) {
 #if NB_DIMS
   if (dim == DIM_END) return end_sky(dx, dy, dz);
 #endif
@@ -157,7 +158,7 @@ static __attribute__((noinline)) uint16_t sky(float dx, float dy, float dz, floa
       int iu = (int)u - c0, iv = (int)v - c0;
       if ((unsigned)iu < (unsigned)w && (unsigned)iv < (unsigned)w) {
         uint8_t q = spr_px[spr_off[sp] + iv * ((w + 1) / 2) + (iu >> 1)], k = (iu & 1) ? q >> 4 : q & 15;
-        uint16_t c = k ? SPR_PAL(sp)[k] : 0;
+        uint16_t c = k ? SPR_COL(sp, k) : 0;
         r += (int)(r5(c) * sun_a), g += (int)(g6(c) * sun_a), b += (int)(b5(c) * sun_a);
       }
     }
@@ -180,8 +181,7 @@ static __attribute__((noinline)) uint16_t sky(float dx, float dy, float dz, floa
     float dist = t * len;
     if (t > 0 && dist < 200) {
       int ix = (int)floorf(cx / 12) & 255, iz = (int)floorf(cz / 12) & 255;
-      extern const uint8_t clouds[256 * 256 / 8];
-      if (clouds[(iz * 256 + ix) >> 3] & (1 << (ix & 7))) {
+      if (cloud_at(ix, iz)) {
         float a = 0.8f * (1 - dist / 200);
         r += (int)((cloud_r - r) * a);
         g += (int)((cloud_g - g) * a);
@@ -212,7 +212,7 @@ static void sky_row(SkyRow *k, const float *row) {
   k->cx0 = (ox + vc_x0) + row[0] * k->ct + cloud_off, k->cxs = rgx * k->ct;
   k->cz0 = (oz + vc_z0) + row[2] * k->ct, k->czs = rgz * k->ct;
 }
-static inline __attribute__((always_inline)) uint16_t sky_px(const SkyRow *k, float su, float dz) {
+static INLINE uint16_t sky_px(const SkyRow *k, float su, float dz) {
   /* (what depends on the ray's length compared squared: its root only where it is needed) */
   float l2 = k->len2 + su * su, len = 0, dy = k->dy;
   int gi = 128;
@@ -233,15 +233,14 @@ static inline __attribute__((always_inline)) uint16_t sky_px(const SkyRow *k, fl
       int iu = (int)u - c0, iv = (int)v - c0;
       if ((unsigned)iu < (unsigned)w && (unsigned)iv < (unsigned)w) {
         uint8_t q = spr_px[spr_off[sp] + iv * ((w + 1) / 2) + (iu >> 1)], k = (iu & 1) ? q >> 4 : q & 15;
-        uint16_t c = k ? SPR_PAL(sp)[k] : 0;
+        uint16_t c = k ? SPR_COL(sp, k) : 0;
         r += (int)(r5(c) * sun_a), g += (int)(g6(c) * sun_a), b += (int)(b5(c) * sun_a);
       }
     }
   }
   if (dy > 0.01f && k->ct > 0 && CLOUDS && k->ct * k->ct * l2 < 200 * 200) {
     int ix = (int)floorf((k->cx0 + k->cxs * su) / 12) & 255, iz = (int)floorf((k->cz0 + k->czs * su) / 12) & 255;
-    extern const uint8_t clouds[256 * 256 / 8];
-    if (clouds[(iz * 256 + ix) >> 3] & (1 << (ix & 7))) {
+    if (cloud_at(ix, iz)) {
       if (!len) len = sqrtf(l2);
       float a = 0.8f * (1 - k->ct * len / 200);
       r += (int)((cloud_r - r) * a);
@@ -273,7 +272,7 @@ static int bed_way(int b, int x, int y, int z) {
   }
   return 2;
 }
-static inline int face_tex(int b, int f, int x, int y, int z) {
+static INLINE int face_tex(int b, int f, int x, int y, int z) {
   if (!blk_front[b] || f < 2) return blk_tex[b][f];
   if (b == B_BED_FOOT || b == B_BED_HEAD) return ((bed_way(b, x, y, z) ^ f) & ~1) == 0 ? blk_front[b] : blk_tex[b][f];
   return f == front_face(x, y, z) ? blk_front[b] : blk_tex[b][f];
@@ -288,7 +287,7 @@ typedef struct {
 /* the ray against a box (sixteenths) inside the cell at (cx, cy, cz), local ray origin p, dir d */
 /* the ray from (px, py, pz) (in the cell, its direction's signed inverses iv) meets box bx
  * before leaving the cell (at tl)? */
-static bool hit_box(const int8_t *bx, float px, float py, float pz, const float *d, const float *iv, float tl, Hit *h) {
+static HOT bool hit_box(const int8_t *bx, float px, float py, float pz, const float *d, const float *iv, float tl, Hit *h) {
   float t0 = -1e9f, t1 = 1e9f;
   int f0 = 0;
   float p[3] = {px, py, pz};
@@ -326,7 +325,7 @@ static bool hit_box(const int8_t *bx, float px, float py, float pz, const float 
 }
 
 /* the two crossed planes of a plant, local ray origin p and direction d, between t0 and t1 */
-static bool hit_cross(int tex, float px, float py, float pz, float dx, float dy, float dz, float t0, float t1, Hit *h) {
+static HOT bool hit_cross(int tex, float px, float py, float pz, float dx, float dy, float dz, float t0, float t1, Hit *h) {
   float best = 1e9f;
   for (int k = 0; k < 2; k++) {
     /* plane x = z (k 0) or x = 1 - z (k 1) */
@@ -351,22 +350,22 @@ static bool hit_cross(int tex, float px, float py, float pz, float dx, float dy,
 /* shade a face texel: face shade, light, fog. Colours are shaded in RGB565
  * directly, red and blue in one multiply, green in another (s: 0..32) */
 static float fog_k;   /* 1 / (fog1 - fog0) */
-static inline uint16_t shade565(uint16_t c, int s) {
+static INLINE uint16_t shade565(uint16_t c, int s) {
   uint32_t rb = ((uint32_t)(c & 0xF81F) * (uint32_t)s >> 5) & 0xF81F, g = ((uint32_t)(c & 0x07E0) * (uint32_t)s >> 5) & 0x07E0;
   return (uint16_t)(rb | g);
 }
-static inline uint16_t mix565(uint16_t a, uint16_t b, int k) {   /* a towards b by k/32 */
+static INLINE uint16_t mix565(uint16_t a, uint16_t b, int k) {   /* a towards b by k/32 */
   uint32_t A = (a | (uint32_t)a << 16) & 0x07E0F81F, B = (b | (uint32_t)b << 16) & 0x07E0F81F;
   uint32_t m = (A + (((B - A) * (uint32_t)k) >> 5)) & 0x07E0F81F;
   return (uint16_t)(m | m >> 16);
 }
 static uint16_t fog565;
 /* the shade (0..32) of a face side lit by a light byte (sky | block << 4): the brighter of the two */
-static inline int light_shade(int side, int lb) {
+static INLINE int light_shade(int side, int lb) {
   int a = shade[side][lb & 15], b = shade_blk[side][lb >> 4];
   return a > b ? a : b;
 }
-static inline uint16_t lit565(uint16_t c, int face, int light, float dist) {
+static INLINE uint16_t lit565(uint16_t c, int face, int light, float dist) {
   static const uint8_t side[6] = {3, 0, 1, 1, 2, 2};   /* 0.5, 1.0, 0.8, 0.6 */
   c = shade565(c, light_shade(side[face], light));
   if (dist > fog0) {
@@ -375,7 +374,7 @@ static inline uint16_t lit565(uint16_t c, int face, int light, float dist) {
   }
   return c;
 }
-static inline uint16_t lit(int r, int g, int b, int face, int light, float dist) {
+static INLINE uint16_t lit(int r, int g, int b, int face, int light, float dist) {
   return lit565(pack(r, g, b), face, light, dist);
 }
 
@@ -388,20 +387,20 @@ static int hit_p;   /* 1, 4: the face's plane, its coordinate along the face's a
 static int hit_w;   /* 4: a face seen through the top of water, whose plane is this (sixteenths) */
 static float last_t;   /* where the last pixel's ray stopped (in lengths of its direction), 1e9 for the sky */
 static int brk_i = -1, brk_stage;   /* the block being broken (cache index) and its crack stage */
-static inline int cracked(int tc, int i, int u, int v) {
+static INLINE int cracked(int tc, int i, int u, int v) {
   if (i == brk_i && (cracks[brk_stage][(v * 16 + u) >> 3] >> (u & 7) & 1)) tc = shade565((uint16_t)tc, 13);
   return tc;
 }
-static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static INLINE int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 /* a block that is one box, the same wherever it is (its faces are planes like a cube's) */
-static inline bool one_box(int b) {
+static INLINE bool one_box(int b) {
   int m = blk_model[b];
   return m == M_SLAB || m == M_LAYER || m == M_CACTUS || m == M_CHEST;
 }
 
 /* the cell a ray came from into cell i (x, y, z) through its face `face` (-1: none, it starts
  * there); i itself if that is outside the cache */
-static inline int came_from(int i, int face, int x, int y, int z) {
+static INLINE int came_from(int i, int face, int x, int y, int z) {
   switch (face) {
     case 0: return y > 0 ? i - VCX * VCZ : i;
     case 1: return y < VCY - 1 ? i + VCX * VCZ : i;
@@ -450,7 +449,7 @@ static struct {
 /* what the ray meets in cell i (x, y, z) of block b, entered at t through `face`, with tl to go
  * to the cell's far side: its colour, or -1 to go on (kept out of the trace's loop, whose
  * registers it would take) */
-static __attribute__((noinline)) int cell_hit(Ray *R, int b, int i, int x, int y, int z, int face, float t, float tl) {
+static HOT __attribute__((noinline)) int cell_hit(Ray *R, int b, int i, int x, int y, int z, int face, float t, float tl) {
   int m = blk_model[b];
   int col = z * VCX + x;
   float lx = ox + R->dx * t - x, ly = oy + R->dy * t - y, lz = oz + R->dz * t - z;
@@ -512,7 +511,7 @@ static __attribute__((noinline)) int cell_hit(Ray *R, int b, int i, int x, int y
         gate_memo.i = i, gate_memo.n = (int8_t)gate_boxes(b, x + vc_x0, y + vc_y0, z + vc_z0, gate_memo.s);
       nbx = gate_memo.n, bxs = (const int8_t (*)[6])gate_memo.s;
 #endif
-    } else nbx = blk_nbox[b], bxs = blk_box[b];
+    } else nbx = blk_nbox[b], bxs = blk_box_of(b);
     Hit h = {0}, hk;
     h.t = 1e9f;
     float dd[3] = {R->dx, R->dy, R->dz}, iv[3] = {R->ivx, R->ivy, R->ivz}, tl0 = tl;
@@ -569,7 +568,7 @@ static void shape_tops(void) {
     if (blk_nbox[b] && !(m == M_LIQUID || m == M_LADDER || m == M_VINE || m == M_FENCE || m == M_PANE || m == M_DOOR)) {
       top = 0;
       for (int k = 0; k < blk_nbox[b]; k++)
-        if (blk_box[b][k][4] > top) top = blk_box[b][k][4];
+        if (blk_box_of(b)[k][4] > top) top = blk_box_of(b)[k][4];
     }
     shape_top[b] = (uint8_t)top;
   }
@@ -579,7 +578,7 @@ static void shape_tops(void) {
 /* how far rays go: the view's end, or where the fog hides all, if what is past it (the sky) is the
  * fog's colour too (the Nether) */
 static float ray_far = MAX_T;
-static uint16_t trace(float dx, float dy, float dz) {
+static HOT uint16_t trace(float dx, float dy, float dz) {
   hit_kind = 0;
   hit_w = -1;
   last_t = 1e9f;
@@ -630,7 +629,7 @@ static uint16_t trace(float dx, float dy, float dz) {
         goto out;
     }
   }
-  if (!vmac[mi] || (vmac[mi] == 2 && in_liq == 1)) goto jump;
+  if (!vmac[mi] || ((vmac[mi] & 3) == 2 && in_liq == 1)) goto jump;
   for (;;) {
     ST(st_steps++);
     int b = VB(i);
@@ -671,13 +670,16 @@ static uint16_t trace(float dx, float dy, float dz) {
       if ((z & 3) != ez0) goto next;
       mi += mz;
     }
-    if (!vmac[mi] || (vmac[mi] == 2 && in_liq == 1)) {
+    if (!vmac[mi] || ((vmac[mi] & 3) == 2 && in_liq == 1) || oy + dy * t >= (y & ~3) + (vmac[mi] >> 2)) {
     jump:;
-      /* an empty 4 x 4 x 4 region (or all water, seen from in the water): on from region to
-       * region (the times the ray crosses their sides) while they are empty */
+      /* an empty 4 x 4 x 4 region (or all water, seen from in the water), or one the ray goes over (above
+       * all there is in it, the whole way through): on from region to region (the times the ray crosses
+       * their sides) while they are */
       bool wet = in_liq == 1;
-      int rx = x >> 2, ry = y >> 2, rz = z >> 2, ax, reg;
+      int rx = x >> 2, ry = y >> 2, rz = z >> 2, ax, reg = vmac[mi];
       float ex = ((rx + bx) * 4 - ox) * ivx, ey = ((ry + by) * 4 - oy) * ivy, ez = ((rz + bz) * 4 - oz) * ivz, te;
+      if (reg && !((reg & 3) == 2 && wet) && (dy > 0 ? oy + dy * t : oy + dy * fminf(fminf(ex, ey), ez)) < ry * 4 + (reg >> 2))
+        goto next;   /* (it comes down into what is there before it leaves: cell by cell) */
       for (;;) {
         ST(st_jumps++);
         if (ex < ey && ex < ez) {
@@ -692,7 +694,9 @@ static uint16_t trace(float dx, float dy, float dz) {
         }
         if (te > tmax) goto out;
         reg = vmac[mi];
-        if (reg && !(reg == 2 && wet)) break;
+        if (reg && !((reg & 3) == 2 && wet) &&
+            (dy > 0 ? oy + dy * te : oy + dy * fminf(fminf(ex, ey), ez)) < ry * 4 + (reg >> 2))
+          break;
       }
       t = tj = te;
       jf = ax == 0 ? fx : ax == 1 ? fy : fz;
@@ -722,7 +726,7 @@ out:;
 /* a pixel between samples that all met faces of the same plane (same side,
  * same coordinate): the plane gives the point, and the block there is drawn
  * if it really shows that face; otherwise (-1) the pixel is traced */
-static int face_pixel(float dx, float dy, float dz, int plane, int f, bool wet) {
+static HOT int face_pixel(float dx, float dy, float dz, int plane, int f, bool wet) {
   int a = f >> 1;
   float t = (plane * (1 / 16.0f) - (a == 0 ? oy : a == 1 ? oz : ox)) / (a == 0 ? dy : a == 1 ? dz : dx);
   if (!(t > 0)) return -1;
@@ -745,7 +749,7 @@ static int face_pixel(float dx, float dy, float dz, int plane, int f, bool wet) 
   } else if (!cube) {
     /* a block of one box: the face must be its face, and the point on it */
     if (!one_box(b)) return -1;
-    const int8_t *q = blk_box[b][0];
+    const int8_t *q = blk_box_of(b)[0];
     int k = a == 0 ? 1 : a == 1 ? 2 : 0;
     if (q[k + ((f & 1) ? 3 : 0)] != edge) return -1;
     float u16 = (a == 2 ? lz : lx) * 16, v16 = (a == 0 ? lz : ly) * 16;
@@ -806,7 +810,7 @@ static float col_su[RW + 1];
  * pixels), its colours packed once a frame (sky_pk); only a pixel with a cloud in front is
  * worked out on its own */
 static uint16_t sky_pk[129];   /* (render_frame) */
-static __attribute__((unused)) void sky_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], const SkyRow *skr, int x0) {
+static HOT __attribute__((unused)) void sky_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], const SkyRow *skr, int x0) {
   float s0 = col_su[x0], s3 = col_su[x0 + 3], lo2 = fminf(s0 * s0, s3 * s3);
   bool mid = s0 < 0 && s3 > 0;   /* (the elevation is highest where su is 0: not between its ends) */
   for (int r = 0; r < SR; r++) {
@@ -834,8 +838,7 @@ static __attribute__((unused)) void sky_fill(uint16_t (*cb)[RW], float (*zb)[RW]
         if (cloud) {
           float su = col_su[x];
           int ix = (int)floorf((k->cx0 + k->cxs * su) / 12) & 255, iz = (int)floorf((k->cz0 + k->czs * su) / 12) & 255;
-          extern const uint8_t clouds[256 * 256 / 8];
-          if (clouds[(iz * 256 + ix) >> 3] & (1 << (ix & 7))) {
+          if (cloud_at(ix, iz)) {
             float pl2 = k->len2 + su * su;
             if (k->ct * k->ct * pl2 < 200 * 200) c = sky_px(k, su, rb[r][2] + rgz * su);
           }
@@ -848,7 +851,7 @@ static __attribute__((unused)) void sky_fill(uint16_t (*cb)[RW], float (*zb)[RW]
 }
 
 /* a pixel between samples that all met the same face of the same block: that face there */
-static int face_cell(float dx, float dy, float dz, const Sample *s) {
+static HOT int face_cell(float dx, float dy, float dz, const Sample *s) {
   if (!(s->flags & 1)) return -1;   /* something in front the samples went past (grass): trace */
   int f = s->f, a = f >> 1;
   float t = (s->plane * (1 / 16.0f) - (a == 0 ? oy : a == 1 ? oz : ox)) / (a == 0 ? dy : a == 1 ? dz : dx);
@@ -868,7 +871,7 @@ static int face_cell(float dx, float dy, float dz, const Sample *s) {
     if (!(s->flags & 4)) return -1;
     c = 0;   /* (Fast leaves: black) */
   } else {
-    c = tex_pal[tex][tx];
+    c = TEX_COL(tex, tx);
     if (tx >= (fl & 0x1F)) {
       uint16_t k = s->tint;
       c = pack(r5(c) * r5(k) >> 8, g6(c) * g6(k) >> 8, b5(c) * b5(k) >> 8);
@@ -893,7 +896,7 @@ typedef struct {
 } FillPal;
 static FillPal fill_pals[4];
 static unsigned fill_next;
-static const uint16_t *fill_pal(int tex, uint16_t tint, int shade) {
+static HOT const uint16_t *fill_pal(int tex, uint16_t tint, int shade) {
   for (int k = 0; k < 4; k++) {
     FillPal *e = &fill_pals[k];
     if (e->tex == tex + 1 && e->tint == tint && e->shade == shade) return e->pal;
@@ -902,7 +905,7 @@ static const uint16_t *fill_pal(int tex, uint16_t tint, int shade) {
   int fl = tex_flags[tex];
   e->tex = (uint16_t)(tex + 1), e->tint = tint, e->shade = (uint8_t)shade;
   for (int n = 0; n < 16; n++) {
-    uint16_t c = tex_pal[tex][n];
+    uint16_t c = TEX_COL(tex, n);
     if (n >= (fl & 0x1F)) c = pack(r5(c) * r5(tint) >> 8, g6(c) * g6(tint) >> 8, b5(c) * b5(tint) >> 8);
     e->pal[n] = shade565(c, shade);
   }
@@ -911,11 +914,11 @@ static const uint16_t *fill_pal(int tex, uint16_t tint, int shade) {
 /* the plane's axis, and the axes across it the texture's u and v go along (15 - when flipped) */
 static const uint8_t KA[3] = {1, 2, 0}, KU[3] = {0, 0, 2}, KV[3] = {2, 1, 1};
 /* along a picture row (base b) a ray is b + rg su: its part on axis k is p[k][0] + p[k][1] su */
-static inline void row_parts(const float *b, float (*p)[2]) {
+static INLINE void row_parts(const float *b, float (*p)[2]) {
   p[0][0] = b[0], p[0][1] = rgx, p[1][0] = b[1], p[1][1] = 0, p[2][0] = b[2], p[2][1] = rgz;
 }
 /* the fog on colour c of a pixel of the row with base b, at su, met at t */
-static inline uint16_t fogged(uint16_t c, const float *b, float su, float t) {
+static INLINE uint16_t fogged(uint16_t c, const float *b, float su, float t) {
   float e0 = b[0] + rgx * su, e2 = b[2] + rgz * su, d2 = t * t * (e0 * e0 + b[1] * b[1] + e2 * e2);
   if (d2 > fog0 * fog0) {
     float dist = sqrtf(d2);
@@ -928,7 +931,7 @@ static inline uint16_t fogged(uint16_t c, const float *b, float su, float t) {
  * front: that face over the whole cell, its texture's palette tinted and shaded once; a top or
  * bottom face is met as far all along a row. A pixel it could not draw is traced. fog: some of it
  * may be far enough for the fog */
-static __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s,
+static HOT __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s,
                                               bool fog) {
   int tex = s->tex, fl = tex_flags[tex];
   const uint16_t *pal = fill_pal(tex, s->tint, s->shade);
@@ -950,7 +953,7 @@ static __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb)[RW
       int iu = (int)((U0 + (uA + uB * su) * t) * 16), iv = (int)((V0 + (vA + vB * su) * t) * 16);
       uint16_t c;
       if ((unsigned)iu > 15 || (unsigned)iv > 15) goto miss;
-      int u = iu ^ fu, v = iv ^ fv, q = px[(v * 16 + u) >> 1], tx = (u & 1) ? q >> 4 : q & 15;
+      int u = iu ^ fu, v = iv ^ fv, q = px[(v >> 1) * 4 + (u >> 2)], tx = (u & 2) ? q >> 4 : q & 15;
       if (!tx && see) {
         if (!black) goto miss;
         c = 0;   /* (Fast leaves: black) */
@@ -967,7 +970,7 @@ static __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb)[RW
 /* A 4 x 4 cell whose corners and middle all met faces of the same plane, of different blocks:
  * each pixel the face there if its block shows it (face_pixel's checks, made once a block,
  * kept while the next pixels are on the same one). A pixel it could not draw is traced. */
-static __attribute__((unused)) void plane_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s,
+static HOT __attribute__((unused)) void plane_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s,
                                                bool fog) {
   static const uint8_t side[6] = {3, 0, 1, 1, 2, 2}, size[3] = {VCX, VCY, VCZ};
   static const uint16_t step[3] = {1, VCX * VCZ, VCX};   /* (a cell's index along each axis) */
@@ -1008,7 +1011,7 @@ static __attribute__((unused)) void plane_fill(uint16_t (*cb)[RW], float (*zb)[R
         q = NULL;
         if (cube) ok = !(edge & 15);
         else if (liquid[bk] == 2) ok = f == 1 && (edge & 15) && liquid_top(bk, i, cp) == edge;
-        else ok = one_box(bk) && blk_box[bk][0][ka + ((f & 1) ? 3 : 0)] == edge, q = blk_box[bk][0];
+        else ok = one_box(bk) && blk_box_of(bk)[0][ka + ((f & 1) ? 3 : 0)] == edge, q = blk_box_of(bk)[0];
         if (!ok) goto miss;
         int light = vl[i];
         if (!(edge & 15)) {
@@ -1042,7 +1045,7 @@ static __attribute__((unused)) void plane_fill(uint16_t (*cb)[RW], float (*zb)[R
         col = 0;
       } else if (pal) col = pal[tx];
       else {
-        col = tex_pal[tex][tx];
+        col = TEX_COL(tex, tx);
         if (tx >= (fl & 0x1F)) col = pack(r5(col) * r5(tint) >> 8, g6(col) * g6(tint) >> 8, b5(col) * b5(tint) >> 8);
         col = shade565((uint16_t)cracked(col, i, u, v), shd);
       }
@@ -1057,7 +1060,7 @@ static __attribute__((unused)) void plane_fill(uint16_t (*cb)[RW], float (*zb)[R
 
 /* a pixel between samples that all saw faces of the same plane through the
  * same plane of water's top: the water there, over the face beneath it */
-static int water_pixel(float dx, float dy, float dz, int wplane, int plane, int f) {
+static HOT int water_pixel(float dx, float dy, float dz, int wplane, int plane, int f) {
   if (!(dy < 0)) return -1;
   float t = (wplane / 16.0f - oy) / dy;
   if (!(t > 0)) return -1;
@@ -1080,7 +1083,7 @@ static int water_pixel(float dx, float dy, float dz, int wplane, int plane, int 
 
 
 /* trace picture pixel (px, py) as a sample */
-static void sample_at(Sample *s, int px, int py) {
+static HOT void sample_at(Sample *s, int px, int py) {
   float sv = (1 - 2 * (py + 0.5f) / RH) * TAN_V;
   float bx = fwx + upx * sv, by = fwy + upy * sv, bz = fwz + upz * sv, su = col_su[px];
   s->c = trace(bx + rgx * su, by, bz + rgz * su);
@@ -1110,7 +1113,7 @@ static void sample_at(Sample *s, int px, int py) {
   s->t = last_t;
 }
 
-static inline bool same(const Sample *a, const Sample *b) {
+static INLINE bool same(const Sample *a, const Sample *b) {
   if (a->kind != b->kind) return false;
   switch (a->kind) {
     case 1: return a->f == b->f && a->plane == b->plane;
@@ -1123,7 +1126,7 @@ static inline bool same(const Sample *a, const Sample *b) {
 
 /* the pixel (px, py) knowing the samples around it agree (a, b) or not */
 /* the pixel of ray (dx, dy, dz) between samples that agree (one: they met the same cell) */
-static uint16_t agreed(float dx, float dy, float dz, const Sample *a, bool one) {
+static HOT uint16_t agreed(float dx, float dy, float dz, const Sample *a, bool one) {
   if (a->kind == 1) {
     int r = one ? face_cell(dx, dy, dz, a) : face_pixel(dx, dy, dz, a->plane, a->f, is_water(cam_b));
     if (r >= 0) return ST(st_fpok++), (uint16_t)r;
@@ -1149,7 +1152,7 @@ static uint16_t agreed(float dx, float dy, float dz, const Sample *a, bool one) 
   return trace(dx, dy, dz);
 }
 
-static uint16_t between(const float *row, int px, const Sample *a, const Sample *b, const Sample *c, const Sample *d) {
+static HOT uint16_t between(const float *row, int px, const Sample *a, const Sample *b, const Sample *c, const Sample *d) {
   float su = col_su[px], dx = row[0] + rgx * su, dy = row[1], dz = row[2] + rgz * su;
 #ifdef FULL_TRACE
   return trace(dx, dy, dz);   /* the reference picture, for the tests */
@@ -1157,12 +1160,25 @@ static uint16_t between(const float *row, int px, const Sample *a, const Sample 
   bool agree = same(a, b) && (!c || (same(a, c) && same(a, d)));
   ST(agree ? 0 : st_dis++);
   ST(agree && a->kind == 0 ? st_k0++ : 0);
-  if (!agree) return last_t = 1e9f, trace(dx, dy, dz);
+  if (!agree) {
+    /* Samples that met different things: the pixel between shows the nearest one's face if its ray meets that
+     * face's plane where the face is (face_pixel's checks); only something thinner than the samples are apart
+     * could stand in front of it. Else it is traced */
+    const Sample *n = a;
+    if (b->t < n->t) n = b;
+    if (c && c->t < n->t) n = c;
+    if (c && d->t < n->t) n = d;
+    if (n->kind == 1) {
+      int r = face_pixel(dx, dy, dz, n->plane, n->f, is_water(cam_b));
+      if (r >= 0) return ST(st_fpok++), (uint16_t)r;
+    }
+    return last_t = 1e9f, trace(dx, dy, dz);
+  }
   return agreed(dx, dy, dz, a, a->cell == b->cell && (!c || (a->cell == c->cell && a->cell == d->cell)));
 }
 
 /* the 2 x 2 pixels from (x, r) of the strip, corners tl tr bl br traced (tl is the first) */
-static void quad(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int r, int x, const Sample *tl, const Sample *tr,
+static HOT void quad(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int r, int x, const Sample *tl, const Sample *tr,
                  const Sample *bl, const Sample *br) {
   cb[r][x] = tl->c, zb[r][x] = tl->t;
   cb[r][x + 1] = between(rb[r], x + 1, tl, tr, NULL, NULL), zb[r][x + 1] = last_t;
@@ -1190,7 +1206,7 @@ typedef struct {
 static Draw draws[N_DRAW];
 static int ndraws;
 
-static inline void ray_dir(int px, int py, float *d) {
+static INLINE void ray_dir(int px, int py, float *d) {
   float sv = (1 - 2 * (py + 0.5f) / RH) * TAN_V, su = (2 * (px + 0.5f) / RW - 1) * TAN_H;
   d[0] = fwx + upx * sv + rgx * su;
   d[1] = fwy + upy * sv;
@@ -1282,6 +1298,38 @@ int held_texel(int b, int face, int u, int v) {
   return texel565(b, blk_tex[b][face], u, v, col);
 }
 
+/* An icon made from a block's textures, its tint a plains biome's: ICON_FLAT a plant's texture; ICON_CUBE a whole
+ * block as the inventory shows it, the top over the south (left) and east (right) sides, 16 x 16, shaded as faces
+ * are (1, 0.8, 0.6) */
+static uint16_t icon_tint(int b) {
+  switch (blk_flags[b] & BF_TINT) {
+    case 1: return biome_grass[1];
+    case 2: return biome_foliage[1];
+    case 3: return 0x64CC;
+    case 4: return 0x852A;
+    case 5: return biome_water[1];
+    case 6: return 0x2406;
+  }
+  return 0xFFFF;
+}
+int icon_texel(int ic, int u, int v) {
+  int b = ic & 0x3FFF, f, tu, tv, s = 32;
+  if (ic & ICON_FLAT) f = 3, tu = u, tv = v;
+  else if ((unsigned)(2 * u + 4 * v - 13) < 32 && (unsigned)(4 * v - 2 * u + 17) < 32)
+    f = 1, tu = u + 2 * v - 7, tv = 2 * v - u + 8;   /* (the top: 2 texels across a pixel, 4 down) */
+  else if (u < 8 && (unsigned)(4 * v - 2 * u - 15) < 32) f = 3, tu = 2 * u + 1, tv = 2 * v - u - 8, s = 26;
+  else if (u >= 8 && (unsigned)(4 * v + 2 * u - 45) < 32) f = 5, tu = 2 * u - 16, tv = 2 * v + u - 23, s = 19;
+  else return -1;
+  int tex = f == 3 && blk_front[b] ? blk_front[b] : blk_tex[b][f], t = texel(tex, tu & 15, tv & 15), fl = tex_flags[tex];
+  if (!t && (fl & 0x20) && blk_model[b] != M_LEAVES) return -1;   /* (leaves: their holes dark, as Fast) */
+  uint16_t c = t || !(fl & 0x20) ? TEX_COL(tex, t) : 0;
+  if (t >= (fl & 0x1F)) {
+    uint16_t k = icon_tint(b);
+    c = pack(r5(c) * r5(k) >> 8, g6(c) * g6(k) >> 8, b5(c) * b5(k) >> 8);
+  }
+  return shade565(c, s);
+}
+
 /* how lit the player's hand is (0..32): the light where the eyes are */
 int view_light(void) { return light_shade(0, cam_i >= 0 ? vl[cam_i] : 15); }
 
@@ -1296,9 +1344,9 @@ static void ents_frame(void) {
     float dx = ex - ox, dy = ey - oy, dz = ez - oz;
     float dist = sqrtf(dx * dx + dy * dy + dz * dz);
 #if NB_DIMS
-    if (dist > MAX_T + (e->type == E_DRAGON ? 12 : 1)) continue;
+    if (dist > ray_far + (e->type == E_DRAGON ? 12 : 1)) continue;
 #else
-    if (dist > MAX_T + 1) continue;
+    if (dist > ray_far + 1) continue;
 #endif
     float w, h, y0 = 0;   /* (the box: w wide, h high from y0) */
 #if NB_DIMS
@@ -1335,7 +1383,7 @@ typedef struct {
   int16_t r[4];          /* its rectangle on the picture (x0 y0 x1 y1; empty: not seen, or the camera in it) */
 } Box;
 
-static inline void mul3(const float *a, const float *b, float *o) {   /* o = a b */
+static INLINE void mul3(const float *a, const float *b, float *o) {   /* o = a b */
   for (int r = 0; r < 3; r++)
     for (int c = 0; c < 3; c++) o[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
 }
@@ -1432,7 +1480,7 @@ static int make_boxes(const Draw *dr, Box *bx) {
 #endif
 
 /* the skin texel the ray meets on a box face (ModelBox's layout), -1 if see-through */
-static int box_texel(const Box *b, int face, float x, float y, float z) {
+static HOT int box_texel(const Box *b, int face, float x, float y, float z) {
   if (b->mirror) {
     x = b->x0 + b->x1 - x;
     if (face < 2) face ^= 1;
@@ -1481,13 +1529,13 @@ static int box_texel(const Box *b, int face, float x, float y, float z) {
   }
 #endif
   if ((unsigned)u >= 64 || (unsigned)v >= 32) return -1;
-  uint8_t p = skin_px[b->skin][(v * 64 + u) >> 1];
-  int i = (u & 1) ? p >> 4 : p & 15;
+  uint8_t p = skin_px[b->skin][(v >> 1) * 16 + (u >> 2)];
+  int i = (u & 2) ? p >> 4 : p & 15;
   return i ? skin_pal[b->skin][i] : -1;
 }
 
 /* the nearest box the ray meets (t > 0), its colour; false if none */
-static bool boxes_hit(const Box *bx, int n, const float *d, float *best_t, uint16_t *col) {
+static HOT bool boxes_hit(const Box *bx, int n, const float *d, float *best_t, uint16_t *col) {
   bool any = false;
   for (int p = 0; p < n; p++) {
     const Box *b = &bx[p];
@@ -1529,17 +1577,17 @@ static bool boxes_hit(const Box *bx, int n, const float *d, float *best_t, uint1
 }
 
 /* texel (x, y) of sprite ic met at t along d: the nearest yet, unless see-through */
-static bool spr_hit(const Draw *dr, int ic, int x, int y, const float *d, float t, float *best_t, uint16_t *col) {
+static HOT bool spr_hit(const Draw *dr, int ic, int x, int y, const float *d, float t, float *best_t, uint16_t *col) {
   const uint8_t *px = spr_px + spr_off[ic] + y * ((spr_w[ic] + 1) / 2);
   int i = (x & 1) ? px[x >> 1] >> 4 : px[x >> 1] & 15;
   if (!i || t >= *best_t) return false;
   *best_t = t;
-  *col = lit565(SPR_PAL(ic)[i], 1, dr->light, t * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+  *col = lit565(SPR_COL(ic, i), 1, dr->light, t * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
   return true;
 }
 
 /* a dropped item: a small cube of its block, or its picture */
-static bool item_hit(const Draw *dr, const float *d, float *best_t, uint16_t *col) {
+static HOT bool item_hit(const Draw *dr, const float *d, float *best_t, uint16_t *col) {
   const Entity *e = dr->e;
   int id = e->item.id;
   float age = e->age + tick_frac;
@@ -1619,6 +1667,13 @@ static bool item_hit(const Draw *dr, const float *d, float *best_t, uint16_t *co
   float hx = d[0] * t - rel[0], hy = d[1] * t - rel[1], hz = d[2] * t - rel[2];
   float u = (hx * rgx + hz * rgz) / (2 * half) + 0.5f, v = 0.5f - (hx * upx + hy * upy + hz * upz) / (2 * half);
   if (u < 0 || u >= 1 || v < 0 || v >= 1) return false;
+  if (ic & (ICON_CUBE | ICON_FLAT)) {
+    int k = icon_texel(ic, (int)(u * 16), (int)(v * 16));
+    if (k < 0) return false;
+    *best_t = t;
+    *col = lit565((uint16_t)k, 1, dr->light, t * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+    return true;
+  }
   return spr_hit(dr, ic, (int)(u * spr_w[ic]), (int)(v * spr_h[ic]), d, t, best_t, col);
 }
 
@@ -1651,7 +1706,7 @@ static bool arrow_hit(const Draw *dr, const float *f, const float *d, float *bes
 }
 
 /* the particles: little squares, a tenth of a block, lit where they are */
-static void particles_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW]) {
+static HOT void particles_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW]) {
   for (int i = 0; i < N_PART; i++) {
     const Particle *p = &parts[i];
     if (p->age >= (p->life & P_LIFE)) continue;
@@ -1781,7 +1836,7 @@ static float row_height(float x, float z, float py) {
   return oy + (k * (rx * fwx + rz * fwz) - (rx * upx + rz * upz)) / d;
 }
 
-static void rain_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW]) {
+static HOT void rain_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW]) {
   const float KX = RW / 2 / TAN_H, KY = RH / 2 / TAN_V;
   for (int n = 0; n < nsheets; n++) {
     const Sheet *s = &sheets[n];
@@ -1863,7 +1918,7 @@ static void bolt_frame(void) {
 #undef BR
 }
 
-static inline uint16_t add565(uint16_t c, int k) {   /* the bolt's light, k/32 of a layer */
+static INLINE uint16_t add565(uint16_t c, int k) {   /* the bolt's light, k/32 of a layer */
   return pack(r5(c) + 34 * k / 32, g6(c) + 34 * k / 32, b5(c) + 38 * k / 32);
 }
 
@@ -2043,7 +2098,7 @@ static void select_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW])
   }
 }
 
-static void ents_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW]) {
+static HOT void ents_strip(int py0, int rows, uint16_t (*cb)[RW], float (*zb)[RW]) {
 #if NB_DIMS
   Box bxs[MAX_PARTS];
 #else
@@ -2157,33 +2212,156 @@ static void setup_light(float sun) {
  * world paused under one) a strip goes to the screen only when it changed: the calculator's
  * screen shows a picture as it arrives, so sending all of it again made a change (a button lit,
  * a menu opening) sweep down the screen. */
-static uint32_t shown[RH / SR];
+static uint32_t shown[RH / SUB];
 static bool shown_ok;
-static uint32_t strip_hash(void) {
+static uint32_t strip_hash(const uint16_t *strip) {
   const uint32_t *w = (const uint32_t *)strip;
   uint32_t h = 2166136261u;
   for (unsigned k = 0; k < STRIP_N / 2; k++) h = (h ^ w[k]) * 16777619u;
   return h;
 }
-static bool still_screen(void) {
+bool still_screen(void) {
   return gui == GUI_PAUSE || gui == GUI_OPTIONS || gui == GUI_CONTROLS || gui == GUI_WORLDS || gui == GUI_CREATE ||
          gui == GUI_CONFIRM || gui == GUI_RENAME || gui == GUI_LOADING || gui == GUI_LAN || gui == GUI_KEYS;
 }
-static void send_strip(int py, bool still) {
+static void send_strip(const uint16_t *strip, int py, bool still) {
   if (still) {
-    uint32_t h = strip_hash();
-    if (shown_ok && shown[py / SR] == h) return;
-    shown[py / SR] = h;
+    uint32_t h = strip_hash(strip);
+    if (shown_ok && shown[py / SUB] == h) return;
+    shown[py / SUB] = h;
   }
-  plat_push(0, py * 2, SCREEN_W, SR * 2, strip);
+  plat_push(0, py * PS, SCREEN_W, SUB * PS, strip);
 }
 static void strips_sent(bool still) { shown_ok = still; }
 
-void render_frame(const Camera *c, uint32_t tod) {
-  uint16_t buf[STRIP_N] __attribute__((aligned(4)));
-  strip = buf;
+/* the picture, a strip at a time: traced, the entities and the rest drawn in, shown at PS x PS, the HUD over it */
+static HOT void trace_strips(uint16_t *strip, bool still, bool fast_sky) {
   uint16_t cbuf[SR][RW];             /* a strip of the picture */
   float zbuf[SR][RW];                /* and how far each pixel's ray went (entities are hidden behind) */
+  enum { NC = RW / 4 };
+  static Sample cn[2][NC + 1], ed[2][NC + 1], md[2 * NC + 1];   /* corners, edges' middles, the middle row */
+  static uint8_t ed_ok[2][NC + 1], md_ok[2 * NC + 1];
+  Sample *ct = cn[0], *cbt = cn[1], *et = ed[0], *eb = ed[1];
+  uint8_t *et_ok = ed_ok[0], *eb_ok = ed_ok[1];
+  for (int k = 0; k <= NC; k++) sample_at(&ct[k], 4 * k, 0);
+  memset(et_ok, 0, NC + 1);
+  for (int py = 0; py < RH; py += SR) {
+    for (int k = 0; k <= NC; k++) sample_at(&cbt[k], 4 * k, py + 4);
+    memset(eb_ok, 0, NC + 1);
+    memset(md_ok, 0, sizeof md_ok);
+    for (int k = 0; k < NC; k++) sample_at(&md[2 * k + 1], 4 * k + 2, py + 2), md_ok[2 * k + 1] = 1;
+    /* the rays' bases for the strip's rows (the forward and up parts) */
+    float rb[SR][3];
+    SkyRow skr[SR];
+    float dy_top = fwy + upy * (1 - 2 * (py + 0.5f) / RH) * TAN_V, dy_bot = fwy + upy * (1 - 2 * (py + SR + 0.5f) / RH) * TAN_V;
+    (void)dy_top, (void)dy_bot;
+    for (int r = 0; r < SR; r++) {
+      float sv = (1 - 2 * (py + r + 0.5f) / RH) * TAN_V;
+      rb[r][0] = fwx + upx * sv, rb[r][1] = fwy + upy * sv, rb[r][2] = fwz + upz * sv;
+      if (fast_sky) sky_row(&skr[r], rb[r]);
+    }
+    for (int k = 0; k < NC; k++) {
+      int x0 = 4 * k;
+      const Sample *a = &ct[k], *b = &ct[k + 1], *c = &cbt[k], *d = &cbt[k + 1], *m = &md[2 * k + 1];
+      if (same(a, b) && same(a, c) && same(a, d) && same(a, m)) {
+        bool one = a->cell == b->cell && a->cell == c->cell && a->cell == d->cell && a->cell == m->cell;
+        (void)one;
+#ifndef FULL_TRACE
+        if (a->kind == 1 && (one ? (a->flags & 1) && a->cell != brk_i : true)) {
+          /* (no pixel of it is further than its furthest corner, a ray at most 1.54 long a unit of t) */
+          bool fog = fmaxf(fmaxf(a->t, b->t), fmaxf(c->t, d->t)) * 1.55f > fog0;
+          if (one) face_fill(cbuf, zbuf, rb, x0, a, fog);
+          else plane_fill(cbuf, zbuf, rb, x0, a, fog);
+          cbuf[0][x0] = a->c, zbuf[0][x0] = a->t;
+          cbuf[2][x0 + 2] = m->c, zbuf[2][x0 + 2] = m->t;
+          continue;
+        }
+        if (a->kind == 2 && fast_sky) {
+          sky_fill(cbuf, zbuf, rb, skr, x0);
+          cbuf[0][x0] = a->c, cbuf[2][x0 + 2] = m->c;
+          continue;
+        }
+#endif
+        for (int r = 0; r < SR; r++)
+          for (int x = x0; x < x0 + 4; x++) {
+            if (r == 0 && x == x0) cbuf[0][x] = a->c, zbuf[0][x] = a->t;
+            else if (r == 2 && x == x0 + 2) cbuf[2][x] = m->c, zbuf[2][x] = m->t;
+            else {
+#ifdef FULL_TRACE
+              cbuf[r][x] = between(rb[r], x, a, b, c, d);
+#else
+              float su = col_su[x];
+              cbuf[r][x] = agreed(rb[r][0] + rgx * su, rb[r][1], rb[r][2] + rgz * su, a, one);
+#endif
+              zbuf[r][x] = last_t;
+            }
+          }
+        continue;
+      }
+#ifndef FULL_TRACE
+      /* Samples that all met blocks or plants from above: whatever the rays between them meet is
+       * there too, no higher than the highest of those blocks (anything above it in the way would
+       * show in a sample, as in a cell of samples that agree), so they start on that plane */
+      if (dy_top < 0 && dy_bot < 0 && !is_water(cam_b)) {
+        const Sample *v[5] = {a, b, c, d, m};
+        int top = 0;
+        for (int q = 0; q < 5 && top >= 0; q++) {
+          int ty = v[q]->kind == 1 ? v[q]->y + 1 : v[q]->kind == 3 ? v[q]->cell / (VCX * VCZ) + 1 : -1;
+          top = ty < 0 ? -1 : ty > top ? ty : top;
+        }
+        if (top > 0 && oy > top) trace_top = top;
+      }
+#endif
+      if (!et_ok[k]) sample_at(&et[k], x0 + 2, py), et_ok[k] = 1;
+      if (!md_ok[2 * k]) sample_at(&md[2 * k], x0, py + 2), md_ok[2 * k] = 1;
+      if (!md_ok[2 * k + 2]) sample_at(&md[2 * k + 2], x0 + 4, py + 2), md_ok[2 * k + 2] = 1;
+      if (!eb_ok[k]) sample_at(&eb[k], x0 + 2, py + 4), eb_ok[k] = 1;
+      quad(cbuf, zbuf, rb, 0, x0, a, &et[k], &md[2 * k], m);
+      quad(cbuf, zbuf, rb, 0, x0 + 2, &et[k], b, m, &md[2 * k + 2]);
+      quad(cbuf, zbuf, rb, 2, x0, &md[2 * k], m, c, &eb[k]);
+      quad(cbuf, zbuf, rb, 2, x0 + 2, m, &md[2 * k + 2], &eb[k], d);
+      trace_top = -1;
+    }
+    Sample *ts = ct;
+    ct = cbt, cbt = ts;
+    ts = et, et = eb, eb = ts;
+    uint8_t *to = et_ok;
+    et_ok = eb_ok, eb_ok = to;
+    ents_strip(py, SR, cbuf, zbuf);
+    /* PS x PS screen pixels each, SUB rows a strip sent (the stack holds that much: little) */
+    for (int r = 0; r < SR; r++) {
+      /* (a word at a time: the C library's memcpy here goes a byte at a time) */
+      uint32_t *d = (uint32_t *)(strip + (r % SUB) * PS * SCREEN_W);
+      const uint16_t *c = cbuf[r];
+#if PS == 2
+      for (int x = 0; x < RW; x += 2) d[x] = c[x] * 0x10001u, d[x + 1] = c[x + 1] * 0x10001u;
+#else
+      /* screen column 3 px - 2 + k shows picture column px: words of two screen pixels, three of them for two
+       * picture columns (from px 1 on; px 0 only reaches screen column 0) */
+      uint16_t *h = (uint16_t *)d;
+      h[0] = c[0];
+      for (int x = 1, o = 1; x < RW - 1; x += 2, o += 6) {
+        uint32_t a = c[x], b = c[x + 1];
+        h[o] = (uint16_t)a, h[o + 1] = (uint16_t)a, h[o + 2] = (uint16_t)a;
+        h[o + 3] = (uint16_t)b, h[o + 4] = (uint16_t)b, h[o + 5] = (uint16_t)b;
+      }
+      h[SCREEN_W - 1] = c[RW - 1];
+#endif
+      for (int k = 1; k < PS; k++) {
+        uint32_t *d2 = d + k * SCREEN_W / 2;
+        for (int x = 0; x < SCREEN_W / 2; x++) d2[x] = d[x];
+      }
+      if (r % SUB == SUB - 1) {
+        int y = py + r + 1 - SUB;
+        hud_strip(strip, y * PS, SUB * PS);
+        send_strip(strip, y, still);
+      }
+    }
+  }
+}
+
+void render_frame(const Camera *c, uint32_t tod) {
+  uint16_t strip[STRIP_N] __attribute__((aligned(4)));
   bool still = still_screen();
   static int last_gui;
   bool opening_pause = gui == GUI_PAUSE && last_gui == GUI_NONE && c;
@@ -2191,30 +2369,30 @@ void render_frame(const Camera *c, uint32_t tod) {
   if (opening_pause) {
     /* the game paused: its picture stays as it is on screen, darkened under the menu (read back
      * from the screen a strip at a time, not drawn again, so the menu comes up at once) */
-    for (int py = 0; py < RH; py += SR) {
-      plat_pull(0, py * 2, SCREEN_W, SR * 2, strip);
+    for (int py = 0; py < RH; py += SUB) {
+      plat_pull(0, py * PS, SCREEN_W, SUB * PS, strip);
       /* (the crosshair, drawn inverting what was behind it, inverted back: menus have none) */
       for (int k = -4; k <= 4; k++) {
         int pts[2][2] = {{SCREEN_W / 2 + k, SCREEN_H / 2}, {SCREEN_W / 2, SCREEN_H / 2 + k}};
         for (int q = 0; q < 2; q++) {
-          int x = pts[q][0], y = pts[q][1] - py * 2;
-          if ((q == 1 && k == 0) || y < 0 || y >= SR * 2) continue;
+          int x = pts[q][0], y = pts[q][1] - py * PS;
+          if ((q == 1 && k == 0) || y < 0 || y >= SUB * PS) continue;
           strip[y * SCREEN_W + x] = (uint16_t)~strip[y * SCREEN_W + x];
         }
       }
-      hud_strip(strip, py * 2, SR * 2);
-      send_strip(py, false);
-      shown[py / SR] = strip_hash();
+      hud_strip(strip, py * PS, SUB * PS);
+      send_strip(strip, py, false);
+      shown[py / SUB] = strip_hash(strip);
     }
     shown_ok = true;
     return;
   }
   if (!c) {
     /* no world: only what the screens draw */
-    for (int py = 0; py < RH; py += SR) {
+    for (int py = 0; py < RH; py += SUB) {
       memset(strip, 0, STRIP_N * sizeof *strip);
-      hud_strip(strip, py * 2, SR * 2);
-      send_strip(py, still);
+      hud_strip(strip, py * PS, SUB * PS);
+      send_strip(strip, py, still);
     }
     strips_sent(still);
     return;
@@ -2343,8 +2521,8 @@ void render_frame(const Camera *c, uint32_t tod) {
   fog_r = (int)(fr * 255);
   fog_g = (int)(fg * 255);
   fog_b = (int)(fb * 255);
-  fog1 = ray_far = MAX_T;
-  fog0 = MAX_T * 0.75f;
+  fog1 = ray_far = view_far();
+  fog0 = ray_far * 0.75f;
   cam_x = (int)floorf(ox), cam_y = (int)floorf(oy), cam_z = (int)floorf(oz);
   cam_i = (unsigned)cam_x < VCX && (unsigned)cam_y < VCY && (unsigned)cam_z < VCZ ? VC_I(cam_x, cam_y, cam_z) : -1;
   cam_b = cam_i < 0 ? B_AIR : VB(cam_i);
@@ -2425,109 +2603,6 @@ void render_frame(const Camera *c, uint32_t tod) {
     uint32_t gc = sky_grad[k];
     sky_pk[k] = pack((int)(gc >> 20), (int)(gc >> 10) & 1023, (int)gc & 1023);
   }
-  enum { NC = RW / 4 };
-  static Sample cn[2][NC + 1], ed[2][NC + 1], md[2 * NC + 1];   /* corners, edges' middles, the middle row */
-  static uint8_t ed_ok[2][NC + 1], md_ok[2 * NC + 1];
-  Sample *ct = cn[0], *cbt = cn[1], *et = ed[0], *eb = ed[1];
-  uint8_t *et_ok = ed_ok[0], *eb_ok = ed_ok[1];
-  for (int k = 0; k <= NC; k++) sample_at(&ct[k], 4 * k, 0);
-  memset(et_ok, 0, NC + 1);
-  for (int py = 0; py < RH; py += SR) {
-    for (int k = 0; k <= NC; k++) sample_at(&cbt[k], 4 * k, py + 4);
-    memset(eb_ok, 0, NC + 1);
-    memset(md_ok, 0, sizeof md_ok);
-    for (int k = 0; k < NC; k++) sample_at(&md[2 * k + 1], 4 * k + 2, py + 2), md_ok[2 * k + 1] = 1;
-    /* the rays' bases for the strip's rows (the forward and up parts) */
-    float rb[SR][3];
-    SkyRow skr[SR];
-    float dy_top = fwy + upy * (1 - 2 * (py + 0.5f) / RH) * TAN_V, dy_bot = fwy + upy * (1 - 2 * (py + SR + 0.5f) / RH) * TAN_V;
-    (void)dy_top, (void)dy_bot;
-    for (int r = 0; r < SR; r++) {
-      float sv = (1 - 2 * (py + r + 0.5f) / RH) * TAN_V;
-      rb[r][0] = fwx + upx * sv, rb[r][1] = fwy + upy * sv, rb[r][2] = fwz + upz * sv;
-      if (fast_sky) sky_row(&skr[r], rb[r]);
-    }
-    for (int k = 0; k < NC; k++) {
-      int x0 = 4 * k;
-      const Sample *a = &ct[k], *b = &ct[k + 1], *c = &cbt[k], *d = &cbt[k + 1], *m = &md[2 * k + 1];
-      if (same(a, b) && same(a, c) && same(a, d) && same(a, m)) {
-        bool one = a->cell == b->cell && a->cell == c->cell && a->cell == d->cell && a->cell == m->cell;
-        (void)one;
-#ifndef FULL_TRACE
-        if (a->kind == 1 && (one ? (a->flags & 1) && a->cell != brk_i : true)) {
-          /* (no pixel of it is further than its furthest corner, a ray at most 1.54 long a unit of t) */
-          bool fog = fmaxf(fmaxf(a->t, b->t), fmaxf(c->t, d->t)) * 1.55f > fog0;
-          if (one) face_fill(cbuf, zbuf, rb, x0, a, fog);
-          else plane_fill(cbuf, zbuf, rb, x0, a, fog);
-          cbuf[0][x0] = a->c, zbuf[0][x0] = a->t;
-          cbuf[2][x0 + 2] = m->c, zbuf[2][x0 + 2] = m->t;
-          continue;
-        }
-        if (a->kind == 2 && fast_sky) {
-          sky_fill(cbuf, zbuf, rb, skr, x0);
-          cbuf[0][x0] = a->c, cbuf[2][x0 + 2] = m->c;
-          continue;
-        }
-#endif
-        for (int r = 0; r < SR; r++)
-          for (int x = x0; x < x0 + 4; x++) {
-            if (r == 0 && x == x0) cbuf[0][x] = a->c, zbuf[0][x] = a->t;
-            else if (r == 2 && x == x0 + 2) cbuf[2][x] = m->c, zbuf[2][x] = m->t;
-            else {
-#ifdef FULL_TRACE
-              cbuf[r][x] = between(rb[r], x, a, b, c, d);
-#else
-              float su = col_su[x];
-              cbuf[r][x] = agreed(rb[r][0] + rgx * su, rb[r][1], rb[r][2] + rgz * su, a, one);
-#endif
-              zbuf[r][x] = last_t;
-            }
-          }
-        continue;
-      }
-#ifndef FULL_TRACE
-      /* Samples that all met blocks or plants from above: whatever the rays between them meet is
-       * there too, no higher than the highest of those blocks (anything above it in the way would
-       * show in a sample, as in a cell of samples that agree), so they start on that plane */
-      if (dy_top < 0 && dy_bot < 0 && !is_water(cam_b)) {
-        const Sample *v[5] = {a, b, c, d, m};
-        int top = 0;
-        for (int q = 0; q < 5 && top >= 0; q++) {
-          int ty = v[q]->kind == 1 ? v[q]->y + 1 : v[q]->kind == 3 ? v[q]->cell / (VCX * VCZ) + 1 : -1;
-          top = ty < 0 ? -1 : ty > top ? ty : top;
-        }
-        if (top > 0 && oy > top) trace_top = top;
-      }
-#endif
-      if (!et_ok[k]) sample_at(&et[k], x0 + 2, py), et_ok[k] = 1;
-      if (!md_ok[2 * k]) sample_at(&md[2 * k], x0, py + 2), md_ok[2 * k] = 1;
-      if (!md_ok[2 * k + 2]) sample_at(&md[2 * k + 2], x0 + 4, py + 2), md_ok[2 * k + 2] = 1;
-      if (!eb_ok[k]) sample_at(&eb[k], x0 + 2, py + 4), eb_ok[k] = 1;
-      quad(cbuf, zbuf, rb, 0, x0, a, &et[k], &md[2 * k], m);
-      quad(cbuf, zbuf, rb, 0, x0 + 2, &et[k], b, m, &md[2 * k + 2]);
-      quad(cbuf, zbuf, rb, 2, x0, &md[2 * k], m, c, &eb[k]);
-      quad(cbuf, zbuf, rb, 2, x0 + 2, m, &md[2 * k + 2], &eb[k], d);
-      trace_top = -1;
-    }
-    Sample *ts = ct;
-    ct = cbt, cbt = ts;
-    ts = et, et = eb, eb = ts;
-    uint8_t *to = et_ok;
-    et_ok = eb_ok, eb_ok = to;
-    ents_strip(py, SR, cbuf, zbuf);
-    /* 2 x 2 screen pixels each */
-    for (int r = 0; r < SR; r++) {
-      /* (a word a picture pixel: the C library's memcpy here goes a byte at a time) */
-      uint32_t *d = (uint32_t *)(strip + r * 2 * SCREEN_W), *d2 = d + SCREEN_W / 2;
-      const uint16_t *c = cbuf[r];
-      for (int x = 0; x < RW; x += 2) {
-        uint32_t lo = c[x] * 0x10001u, hi = c[x + 1] * 0x10001u;
-        d[x] = d2[x] = lo;
-        d[x + 1] = d2[x + 1] = hi;
-      }
-    }
-    hud_strip(strip, py * 2, SR * 2);
-    send_strip(py, still);
-  }
+  trace_strips(strip, still, fast_sky);
   strips_sent(still);
 }

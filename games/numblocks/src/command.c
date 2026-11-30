@@ -5,6 +5,7 @@
 #include <math.h>
 #include "nb.h"
 #pragma GCC optimize("Os")   /* (not where the time goes: small) */
+#if NB_CHAT   /* (NumBlocks.nwa only: nb.h) */
 
 extern uint32_t game_time;
 #define PLAYER "Player"
@@ -726,3 +727,4 @@ bool command_complete(const char *line, int k, int *at, char *o, int max) {
   }
   return false;
 }
+#endif

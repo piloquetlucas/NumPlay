@@ -14,7 +14,7 @@ uint8_t vhi[(VCY * VCZ * VCX + 7) / 8];
 uint8_t vl[VCY * VCZ * VCX];
 uint8_t vbiome[VCZ * VCX];
 uint8_t vtop[VCZ * VCX];
-uint8_t vmac[MCY * MCZ * MCX];      /* per column: 1 + the highest block that stops sky light, 0 if none */
+uint8_t vmac[MCY * MCZ * MCX];      /* the regions (nb.h) */
 static uint8_t vgtop[VCZ * VCX];    /* per column: the generator's highest block (not air) */
 int vc_x0, vc_y0, vc_z0;
 static bool vc_valid;
@@ -141,18 +141,19 @@ static void mac_box(int x0, int y0, int z0, int x1, int y1, int z1) {
     for (int mz = z0 >> 2; mz <= (z1 - 1) >> 2 && mz < MCZ; mz++)
       for (int mx = x0 >> 2; mx <= (x1 - 1) >> 2 && mx < MCX; mx++) {
         uint8_t any = 0;
+        int top = 0;
         bool water = true;
         for (int y = my * 4; y < my * 4 + 4; y++)
           for (int z = mz * 4; z < mz * 4 + 4; z++) {
             const uint8_t *r = &vc[VC_I(mx * 4, y, z)];
-            any |= (uint8_t)(r[0] | r[1] | r[2] | r[3]);
+            if (r[0] | r[1] | r[2] | r[3]) any = 1, top = y - my * 4 + 1;
 #if NB_DIMS
             for (int k = 0; k < 4; k++) water = water && (r[k] == B_AIR || is_water(VB(VC_I(mx * 4 + k, y, z))));
 #else
             for (int k = 0; k < 4; k++) water = water && (r[k] == B_AIR || is_water(r[k]));
 #endif
           }
-        vmac[(my * MCZ + mz) * MCX + mx] = !any ? 0 : water ? 2 : 1;
+        vmac[(my * MCZ + mz) * MCX + mx] = (uint8_t)(!any ? 0 : (water ? 2 : 1) | top << 2);
       }
 }
 
@@ -289,12 +290,13 @@ static void stand_in(bool any, int oy, int px, int pz) {
       else break;
     }
     int s = sz * VCX + sx;
-    for (int y = 0; y < VCY; y++) VSET(VC_I(lx, y, lz), VB(VC_I(sx, y, sz)));
+    for (int y = 0; y < VCY; y++) VSET(VC_I(lx, y, lz), VB(VC_I(sx, y, sz))), vl[VC_I(lx, y, lz)] = vl[VC_I(sx, y, sz)];
     vtop[col] = vtop[s], vbiome[col] = vbiome[s], vgtop[col] = vgtop[s];
   }
 }
 
 static void recenter(int nx0, int ny0, int nz0, int px, int pz) {
+  world_light_flush();   /* (the blocks changed this frame lit where they are, before the cache moves) */
   edits_forget();
   bool was_valid = vc_valid;
   while (npend) fill_pending(0);   /* (a move before the last one finished: finish it first) */
@@ -310,7 +312,9 @@ static void recenter(int nx0, int ny0, int nz0, int px, int pz) {
         for (int x = xs; x != xe; x += xi) {
           int sx = x + dx, sy = y + dy, sz = z + dz;
           if (sx < 0 || sx >= VCX || sy < 0 || sy >= VCY || sz < 0 || sz >= VCZ) continue;
-          VSET(VC_I(x, y, z), VB(VC_I(sx, sy, sz)));
+          int d = VC_I(x, y, z), s = VC_I(sx, sy, sz);
+          VSET(d, VB(s));
+          vl[d] = vl[s];   /* (its light moves with it: only what is new is lit again) */
         }
     for (int z = zs; z != ze; z += zi)
       for (int x = xs; x != xe; x += xi) {
@@ -331,6 +335,8 @@ static void recenter(int nx0, int ny0, int nz0, int px, int pz) {
   vc_z0 = nz0;
   pend_oy = any ? oy : vc_y0 + 100000;
   pend_any = any;
+  int16_t lit[4][2];   /* chunks with new columns made now (their light: below) */
+  int nlit = 0;
   for (int cz = floordiv(nz0, 16); cz <= floordiv(nz0 + VCZ - 1, 16); cz++)
     for (int cx = floordiv(nx0, 16); cx <= floordiv(nx0 + VCX - 1, 16); cx++) {
       /* what this chunk needs: new columns (every row), or only the new rows */
@@ -363,6 +369,7 @@ static void recenter(int nx0, int ny0, int nz0, int px, int pz) {
       bool near = px >= cx * 16 - 3 && px < cx * 16 + 19 && pz >= cz * 16 - 3 && pz < cz * 16 + 19;
       if (!was_valid || near || air || npend >= 16) {
         fill_chunk(cx, cz, any ? kept : NULL, pend_oy, ylo, yhi, air);
+        if (cols && any && nlit < 4) lit[nlit][0] = (int16_t)cx, lit[nlit++][1] = (int16_t)cz;
         continue;
       }
       pend[npend++] = (PendChunk){(int16_t)cx, (int16_t)cz, (int8_t)ylo, (int8_t)yhi};
@@ -375,8 +382,19 @@ static void recenter(int nx0, int ny0, int nz0, int px, int pz) {
     }
   stand_in(any, oy, px, pz);
   vc_valid = true;
-  dirty[0] = dirty[3] = 0;   /* (all of it, now) */
-  light_box(0, 0, 0, VCX, VCY, VCZ);
+  dirty[0] = dirty[3] = 0;
+  /* The light: what was moved kept its own (a light_box of the whole cache took longer than a frame);
+   * the rows that came in (and 4 more), and the chunks with new columns made now, lit again; the chunks
+   * still to make are lit as they are made. A first fill, or a jump: all of it */
+  if (!any) light_box(0, 0, 0, VCX, VCY, VCZ);
+  else {
+    if (dy > 0) light_box(0, VCY - dy - 4, 0, VCX, VCY, VCZ);
+    else if (dy < 0) light_box(0, 0, 0, VCX, -dy + 4, VCZ);
+    for (int k = 0; k < nlit; k++) {
+      int x0 = lit[k][0] * 16 - vc_x0, z0 = lit[k][1] * 16 - vc_z0;
+      light_box(x0 - 4, 0, z0 - 4, x0 + 20, VCY, z0 + 20);
+    }
+  }
   mac_box(0, 0, 0, VCX, VCY, VCZ);
 }
 
@@ -472,6 +490,11 @@ void world_follow(float x, float y, float z) {
     for (int k = 0; k < npend; k++) {
       int ddx = pend[k].cx * 16 + 8 - px, ddz = pend[k].cz * 16 + 8 - pz, d = ddx * ddx + ddz * ddz;
       if (d < bd) bd = d, best = k;
+    }
+    /* (the summaries of the chunks around it first, one a frame: making it all at once took a few frames' time) */
+    if (gen_prepare(pend[best].cx, pend[best].cz)) {
+      world_light_flush();
+      return;
     }
     int x0 = pend[best].cx * 16 - vc_x0, z0 = pend[best].cz * 16 - vc_z0;
     fill_pending(best);

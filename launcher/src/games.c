@@ -52,7 +52,12 @@ static uint8_t *heap_top;
 #if !NP_SIMULATOR
 /* The C library is shared by every game (the kit's base.o): its malloc too, which takes its memory from
  * _sbrk, the running game's heap; and it starts afresh with each game. */
-void *_sbrk(ptrdiff_t incr) __attribute__((alias("np_sbrk")));
+/* (through _sbrk_r, not _sbrk: the installer's final link brings its own _sbrk, at the end of NumPlay's RAM) */
+struct _reent;
+void *_sbrk_r(struct _reent *r, ptrdiff_t incr) {
+  (void)r;
+  return np_sbrk(incr);
+}
 extern void *__malloc_free_list __attribute__((weak));
 extern void *__malloc_sbrk_start __attribute__((weak));
 #endif

@@ -34,6 +34,9 @@ Fast	流畅
 Look Speed: 	灵敏度：
 Clouds: 	云：
 View Bobbing: 	视角摇晃：
+Render Distance: 	渲染距离：
+Tiny	极近
+Short	短
 Controls...	按键控制...
 Back to Game	回到游戏
 Achievements	成就

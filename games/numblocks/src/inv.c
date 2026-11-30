@@ -114,7 +114,7 @@ int craft_find(const Stack *grid, int w) {
       for (int k = 0; k < rc->h && ok; k++) {
         ok = false;
         for (int i = 0; i < w * w; i++)
-          if (grid[i].id && !taken[i] && fits(rc->in[k], grid[i].id)) {
+          if (grid[i].id && !taken[i] && fits(RC_IN(rc, k), grid[i].id)) {
             taken[i] = true;
             ok = true;
             break;
@@ -128,7 +128,7 @@ int craft_find(const Stack *grid, int w) {
       bool ok = true;
       for (int y = 0; y < gh && ok; y++)
         for (int x = 0; x < gw && ok; x++) {
-          int want = rc->in[y * rc->w + (mirror ? gw - 1 - x : x)];
+          int want = RC_IN(rc, y * rc->w + (mirror ? gw - 1 - x : x));
           int have = grid[(y0 + y) * w + x0 + x].id;
           ok = want ? have && fits(want, have) : !have;
         }

@@ -10,7 +10,10 @@
 
 #define OPTIONS_REC "numblocks.cfg"
 
-Options opt = {2, 0, 100, 1, 1, 0, 0, 0, {0}};
+#ifndef VIEW_DEFAULT
+#define VIEW_DEFAULT 1   /* (render distance: Short) */
+#endif
+Options opt = {2, 0, 100, 1, 1, 0, 0, 0, {0}, VIEW_DEFAULT};
 int64_t world_seed;
 uint8_t world_type;
 

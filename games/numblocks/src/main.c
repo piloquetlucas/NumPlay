@@ -200,6 +200,12 @@ bool game_frame(void) {
         break;
     }
   }
+  /* A screen that holds still is drawn again only when it changes: another screen, a key down or let go,
+   * a choice made; and every 300 ms (a text cursor blinks). Else the frame does nothing (main sleeps) */
+  static int drawn_gui = -1;
+  static uint32_t drawn_keys, drawn_ms;
+  if (still_screen() && gui == drawn_gui && gui == gui_before && !k && !drawn_keys && now - drawn_ms < 300) return true;
+  drawn_gui = gui, drawn_keys = k, drawn_ms = now;
   if (!in_world) {
     /* the title: the world turns slowly, nothing moves */
     title_yaw += dt * 0.006f;
@@ -288,13 +294,20 @@ bool game_frame(void) {
 }
 
 #ifndef HOST
+#define FRAME_MS 33
 int main(void) {
   /* the world generator's summary cache, here on the stack: some calculator software gives apps less RAM */
   uint32_t gen_cache[(GEN_CACHE_BYTES + GEN_STRUCT_BYTES) / 4];
   gen_set_cache(gen_cache);
   plat_begin();
   game_init();
-  while (game_frame()) {}
+  /* at most 30 frames a second: the rest of each frame's time is slept (the battery) */
+  for (;;) {
+    uint32_t t0 = plat_millis();
+    if (!game_frame()) break;
+    uint32_t d = plat_millis() - t0;
+    if (d < FRAME_MS) plat_sleep(FRAME_MS - d);
+  }
   return plat_end();
 }
 #endif

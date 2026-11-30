@@ -34,6 +34,9 @@ Fast	Rapides
 Look Speed: 	Sensibilité : 
 Clouds: 	Nuages : 
 View Bobbing: 	Balancement : 
+Render Distance: 	Distance : 
+Tiny	Très courte
+Short	Courte
 Controls...	Commandes...
 Back to Game	Retour au jeu
 Achievements	Succès

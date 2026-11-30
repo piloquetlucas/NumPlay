@@ -20,25 +20,32 @@ static uint16_t *clip_buf;
 static uint32_t frame_no;
 
 /* ---------------------------------------------------------------- drawing */
+/* a text cursor's blink, 300 ms on and off (by the clock: menus are drawn only when something changes) */
+static bool blink_on(void) { return (plat_millis() / 300) & 1; }
 static inline uint16_t *row_at(int y) { return clip_buf + (y - clip_y0) * SCREEN_W; }
 
-static void sprite_part(int id, int x, int y, int sx, int sy, int w, int h) {
-  int stride = (spr_w[id] + 1) / 2;
+static __attribute__((optimize("O2"))) void sprite_part(int id, int x, int y, int sx, int sy, int w, int h) {
+  int stride = (spr_w[id] + 1) / 2, k = SPR_HALF(id) ? 1 : 0;   /* (an icon kept at half its size: 2 x 2 pixels a texel) */
   const uint8_t *px = spr_px + spr_off[id];
-  const uint16_t *pal = SPR_PAL(id);
   /* (the rows in the strip, the columns on the screen) */
   int r0 = clip_y0 - y > 0 ? clip_y0 - y : 0, r1 = clip_y1 - y < h ? clip_y1 - y : h;
   int c0 = x < 0 ? -x : 0, c1 = x + w > SCREEN_W ? SCREEN_W - x : w;
+  if (r0 >= r1 || c0 >= c1) return;
+  uint16_t pal[16];   /* (its colours, looked up once) */
+  for (int i = 0; i < 16; i++) pal[i] = SPR_COL(id, i);
   for (int r = r0; r < r1; r++) {
     uint16_t *d = row_at(y + r);
-    const uint8_t *s = px + (sy + r) * stride;
+    const uint8_t *s = px + ((sy + r) >> k) * stride;
     for (int c = c0; c < c1; c++) {
-      int u = sx + c, i = (u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15;
+      int u = (sx + c) >> k, i = (u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15;
       if (i) d[x + c] = pal[i];
     }
   }
 }
-static void sprite(int id, int x, int y) { sprite_part(id, x, y, 0, 0, spr_w[id], spr_h[id]); }
+static void sprite(int id, int x, int y) {
+  int k = SPR_HALF(id) ? 1 : 0;
+  sprite_part(id, x, y, 0, 0, spr_w[id] << k, spr_h[id] << k);
+}
 
 /* a picture kept as runs (data.h: img_*) */
 static void image(int id, int x, int y) {
@@ -207,7 +214,17 @@ static void number(int n, char *buf) {
 static void draw_stack(const Stack *s, int x, int y) {
   if (!s->id) return;
   int ic = item_icon(s->id);
-  if (ic >= 0) sprite(ic, x, y);
+  if (ic >= 0 && (ic & (ICON_CUBE | ICON_FLAT))) {
+    /* (one made from its textures) */
+    for (int r = 0; r < 16; r++) {
+      if (y + r < clip_y0 || y + r >= clip_y1) continue;
+      uint16_t *d = row_at(y + r);
+      for (int c = 0; c < 16; c++) {
+        int k = (unsigned)(x + c) < SCREEN_W ? icon_texel(ic, c, r) : -1;
+        if (k >= 0) d[x + c] = (uint16_t)k;
+      }
+    }
+  } else if (ic >= 0) sprite(ic, x, y);
   int d = item_dur(s->id);
   if (d && s->aux) {
     /* the durability bar: 13 pixels, green to red */
@@ -436,14 +453,14 @@ static void credits_screen(void) {
   if (f3 > 1) f3 = 1;
   int lum = (int)(f3 * f3 * 96 / 64 * 256);   /* (the tiles' palette has 64 / 255) */
   const uint8_t *px = spr_px + spr_off[SP_DIRT_BG];
-  const uint16_t *pal = SPR_PAL(SP_DIRT_BG);
+  const uint8_t *pal = SPR_PAL(SP_DIRT_BG);
   int scroll = (int)(tk * 0.25f);
   for (int y = clip_y0; y < clip_y1; y++) {
     uint16_t *d = row_at(y);
     const uint8_t *s = px + ((((h - y) - scroll) >> 2) & 15) * 8;
     for (int x = 0; x < w; x++) {
       int u = (x >> 2) & 15;
-      uint16_t c = pal[(u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15];
+      uint16_t c = gpal[pal[(u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15]];
       int r = ((c >> 11) * lum) >> 8, g = (((c >> 5) & 63) * lum) >> 8, b = ((c & 31) * lum) >> 8;
       d[x] = (uint16_t)((r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (b > 31 ? 31 : b));
     }
@@ -477,10 +494,10 @@ static void hud_portal(void) {
   int t = fr[(game_time >> 3) & 3], a = (int)(f * 32);
   for (int y = clip_y0; y < clip_y1; y++) {
     uint16_t *d = row_at(y);
-    const uint8_t *row = tex_px[t] + (y * 16 / SCREEN_H) * 8;
+    int v = y * 16 / SCREEN_H;
     for (int x = 0; x < SCREEN_W; x++) {
-      int u = x * 16 / SCREEN_W, i = (u & 1) ? row[u >> 1] >> 4 : row[u >> 1] & 15;
-      if (i) d[x] = blend(d[x], tex_pal[t][i], a);
+      int i = tex_at(t, x * 16 / SCREEN_W, v);
+      if (i) d[x] = blend(d[x], TEX_COL(t, i), a);
     }
   }
 }
@@ -1264,7 +1281,7 @@ static int nbuttons, bcur;
 enum { B_NO, B_SINGLE, B_OPTIONS, B_QUITAPP, B_PLAY, B_CREATE, B_DELETE, B_CANCEL, B_MODE, B_SEED, B_DOCREATE,
        B_DODELETE, B_DIFF, B_GFX, B_LOOK, B_CLOUDS, B_BOB, B_DONE, B_BACK_GAME, B_SAVEQUIT, B_RESPAWN, B_TITLE,
        B_CONTROLS, B_CONTROLS_DONE, B_NAME, B_RENAME, B_DORENAME, B_RECREATE, B_CHEATS, B_LAN, B_LAN_MODE,
-       B_LAN_CHEATS, B_LAN_START, B_TYPE };
+       B_LAN_CHEATS, B_LAN_START, B_TYPE, B_VIEW };
 int menu_choice;            /* an action for main.c (ACT_*) */
 int create_mode;            /* the new world's game mode */
 bool create_cheats;         /* and whether it allows cheats */
@@ -1362,6 +1379,7 @@ static void field_input(void) {
 }
 
 /* ---------------------------------------------------------------- the chat line (GuiChat) */
+#if NB_CHAT
 /* typed as fields are, and some keys type what commands need: x,n,t ":", var "_", x10^x "~",
  * ans a space, and 0 among the letters "@"; toolbox finishes the word (as Tab does), up brings
  * back the line sent last; OK or EXE sends, Back closes */
@@ -1498,6 +1516,7 @@ static void chat_screen(void) {
   if (!((chat_clock / 6) & 1)) text("_", 4 + text_width(t), SCREEN_H - 12, c, true);
   text(m, SCREEN_W - 6 - text_width(m), SCREEN_H - 12, RGB(0x80, 0x80, 0x80), true);
 }
+#endif
 
 static void add_button(int x, int y, int w, int on, int id, const char *label) {
   Button *b = &buttons[nbuttons++];
@@ -1575,6 +1594,11 @@ static void menu(int screen) {
       cat(t, T("View Bobbing: "), opt.bobbing ? T("ON") : T("OFF"));
       add_button(w / 2 - 155, h / 6 + 36, 150, 1, B_BOB, t);
       add_button(w / 2 + 5, h / 6 + 36, 150, 1, B_CONTROLS, T("Controls..."));
+      {
+        static const char *const view[3] = {T("Tiny"), T("Short"), T("Normal")};
+        cat(t, T("Render Distance: "), view[opt.view > 2 ? 1 : opt.view]);
+        add_button(w / 2 - 155, h / 6 + 60, 150, 1, B_VIEW, t);
+      }
       add_button(w / 2 - 100, h / 6 + 168, 200, 1, B_DONE, T("Done"));
       break;
     case GUI_CONTROLS:
@@ -1713,6 +1737,7 @@ static void press(int id) {
     case B_LOOK: opt.look = (uint8_t)(opt.look >= 200 ? 50 : opt.look + 25); break;
     case B_CLOUDS: opt.clouds = !opt.clouds; break;
     case B_BOB: opt.bobbing = !opt.bobbing; break;
+    case B_VIEW: opt.view = (uint8_t)(opt.view >= 2 ? 0 : opt.view + 1); break;
     case B_DONE:
       save_options();
       gui_menu(options_from);
@@ -1783,8 +1808,7 @@ static void logo(int y) {
       for (int k = 0; k < 8 * sc; k++)
         if (g[r / sc] & (1 << (k / sc))) {
           int u = ((x + k) / 2) & 15, v = (ty / 2) & 15;
-          uint8_t p = tex_px[tex][(v * 16 + u) >> 1];
-          uint16_t col = tex_pal[tex][(u & 1) ? p >> 4 : p & 15];
+          uint16_t col = TEX_COL(tex, tex_at(tex, u, v));
           if (r < sc) col = blend(col, 0xFFFF, 8);   /* a lit top edge */
           d[x + k] = col;
         }
@@ -1821,13 +1845,13 @@ static void dirt_background(void) {
   /* GuiScreen.drawBackground: the options background, 32 pixel tiles, darkened */
   int id = SP_DIRT_BG;
   const uint8_t *px = spr_px + spr_off[id];
-  const uint16_t *pal = SPR_PAL(id);
+  const uint8_t *pal = SPR_PAL(id);
   for (int y = clip_y0; y < clip_y1; y++) {
     uint16_t *d = row_at(y);
     const uint8_t *s = px + ((y / 2) & 15) * 8;
     for (int x = 0; x < SCREEN_W; x++) {
       int u = (x / 2) & 15;
-      d[x] = pal[(u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15];
+      d[x] = gpal[pal[(u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15]];
     }
   }
 }
@@ -1896,8 +1920,8 @@ static const Action actions[N_ACTIONS] = {
     {K_PAUSE, 51, T("Pause"), T("Pause")}, {K_JUMP, 12, T("Jump"), T("Jump")}, {K_SNEAK, 13, T("Sneak"), T("Sneak")},
     {K_SPRINT, 17, T("Sprint"), T("Sprint")}, {K_STRAFE_L, 27, T("Strafe Left"), T("Left")},
     {K_STRAFE_R, 29, T("Strafe Right"), T("Right")}, {K_BACKW, 28, T("Walk Backwards"), T("Backward")},
-    {K_FWD, 22, T("Walk Forwards"), T("Forward")}, {K_CHAT, 39, T("Open Chat"), T("Chat")},
-    {K_COMMAND, 40, T("Open Command"), T("Command")}};
+    {K_FWD, 22, T("Walk Forwards"), T("Forward")}, {K_CHAT, NB_CHAT ? 39 : 255, T("Open Chat"), T("Chat")},
+    {K_COMMAND, NB_CHAT ? 40 : 255, T("Open Command"), T("Command")}};   /* (NumPlay's: no chat to open) */
 static const char *const categories[5] = {T("Gameplay"), T("Inventory"), T("Miscellaneous"), T("Movement"), T("Multiplayer")};
 static const uint8_t category_at[5] = {A_ATTACK, A_DROP, A_PAUSE, A_JUMP, A_CHAT};
 
@@ -1908,6 +1932,9 @@ void keys_reset(void) {
  * button and Back the right; keys someone set stay as they set them */
 void keys_update(int seen) {
   if (seen < 4 && opt.keys[A_ATTACK] == 5 && opt.keys[A_USE] == 4) opt.keys[A_ATTACK] = 4, opt.keys[A_USE] = 5;
+#if !NB_CHAT
+  opt.keys[A_CHAT] = opt.keys[A_COMMAND] = 255;   /* (NumPlay's: no chat) */
+#endif
 }
 /* the keys that can be set: not the arrows (they look), Home (it leaves), On/Off or EXE (it does what OK does) */
 static bool settable(int k) { return k == 4 || k == 5 || (k >= 12 && k <= 51 && k != 35 && k != 41 && k != 47); }
@@ -2090,7 +2117,7 @@ static void text_field(const Button *b, bool hover, bool typing) {
   if (typing && f_sel) fill(b->x + 3, b->y + 5, text_width(b->label) + 1, 10, RGB(0x00, 0x00, 0xA0));   /* (selected) */
   text(b->label, b->x + 4, b->y + 6, RGB(0xE0, 0xE0, 0xE0), true);
   if (typing) {
-    if ((frame_no / 6) & 1) text("_", b->x + 4 + text_width(b->label), b->y + 6, RGB(0xE0, 0xE0, 0xE0), true);
+    if (blink_on()) text("_", b->x + 4 + text_width(b->label), b->y + 6, RGB(0xE0, 0xE0, 0xE0), true);
     const char *m = f_digits ? "123" : f_caps == 2 ? "ABC" : f_caps ? "Abc" : "abc";
     text(m, b->x + b->w - 4 - text_width(m), b->y + 6, RGB(0x80, 0x80, 0x80), true);
   }
@@ -2182,7 +2209,7 @@ static void menu_screen(void) {
     fill(b->x, b->y + 19, b->w, 1, 0xFFFF);
     fill(b->x, b->y, 1, 20, 0xFFFF);
     fill(b->x + b->w - 1, b->y, 1, 20, 0xFFFF);
-    if ((frame_no / 6) & 1) {
+    if (blink_on()) {
       int tx = b->x + b->w / 2 + text_width(b->label) / 2 + 1;
       fill(tx, b->y + 6, 5, 1, 0xFFFF);
       fill(tx, b->y + 13, 5, 1, 0xFFFF);
@@ -2206,16 +2233,20 @@ void gui_input(uint32_t keys, uint32_t pressed) {
     menu_input(keys, pressed);
     return;
   }
+#if NB_CHAT
   if (gui == GUI_CHAT) {
     chat_input();
     return;
   }
+#endif
   if (gui == GUI_NONE) {
     nbuttons = 0;
     if (pressed & K_INV && !pl.dead) gui_open(pl.mode == 1 ? GUI_CREATIVE : GUI_INVENTORY, 0, 0, 0);
     else if (pressed & K_PAUSE) gui_menu(GUI_PAUSE);
+#if NB_CHAT
     else if (pressed & K_COMMAND && !pl.dead) chat_open("/");
     else if (pressed & K_CHAT && !pl.dead) chat_open("");
+#endif
     if (held()->id != last_id || pl.slot != last_slot) name_timer = 40, last_id = held()->id, last_slot = pl.slot;
     if (name_timer) name_timer--;
     return;
@@ -2340,7 +2371,7 @@ static void container(void) {
       fill(px + 81, py + 5, 89, 11, 0xFFFF);
       fill(px + 81, py + 5, 88, 10, RGB(0x8B, 0x8B, 0x8B));
       text(csearch, px + 82, py + 6, 0xFFFF, false);
-      if ((frame_no / 6) & 1) text("_", px + 82 + text_width(csearch), py + 6, 0xFFFF, false);
+      if (blink_on()) text("_", px + 82 + text_width(csearch), py + 6, 0xFFFF, false);
     }
     int rows = tab_rows(), y = 18;
     if (rows > 5) y += (112 - 17) * cscroll / (rows - 5);
@@ -2427,7 +2458,9 @@ void hud_strip(uint16_t *buf, int y0, int rows) {
       dark_background();
       menu_screen();
       break;
+#if NB_CHAT
     case GUI_CHAT: chat_screen(); break;
+#endif
     case GUI_OPTIONS: case GUI_CONTROLS: case GUI_KEYS:
       if (options_from == GUI_PAUSE) dark_background();
       else dirt_background();
