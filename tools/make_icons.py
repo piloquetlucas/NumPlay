@@ -19,6 +19,15 @@ def find(gid):
             return p
 
 
+def best_16(im):
+    """the 16-colour version closest to the picture, among Pillow's colour reductions (each loses a different icon)"""
+    def err(q):
+        return sum((a - b) ** 2 for p, o in zip(q.convert("RGB").getdata(), im.getdata()) for a, b in zip(p, o))
+    tries = [im.quantize(16, method=m, dither=Image.Dither.NONE)
+             for m in (Image.Quantize.MEDIANCUT, Image.Quantize.MAXCOVERAGE, Image.Quantize.FASTOCTREE)]
+    return min(tries, key=err)
+
+
 def rgb565(r, g, b):
     return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 
@@ -36,7 +45,7 @@ def main():
         im = Image.open(p).convert("RGBA")
         bg = Image.new("RGBA", im.size, (255, 255, 255, 255))  # (transparent corners: white, hidden by the tile)
         im = Image.alpha_composite(bg, im).convert("RGB").resize((N, N), Image.LANCZOS)
-        q = im.quantize(16, method=Image.MEDIANCUT, dither=Image.NONE)
+        q = best_16(im)
         pal = q.getpalette()[:48]
         px = list(q.get_flattened_data() if hasattr(q, "get_flattened_data") else q.getdata())
         packed = bytes((px[i] << 4) | (px[i + 1] if i + 1 < len(px) else 0) for i in range(0, len(px), 2))
