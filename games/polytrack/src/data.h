@@ -1,11 +1,14 @@
 /* PolyTrack's data, made by tools/shrink.py from what tools/pack.py makes of Kodub's web build of
  * PolyTrack 0.6.3: 3 of the official tracks, the parts they use (their physics exactly as the game's,
- * their picture simplified), the car, the materials. Do not edit. */
+ * their picture simplified, and far off each track made one simpler mesh), the car, the materials. Do not
+ * edit. */
 #ifndef PT_DATA_H
 #define PT_DATA_H
 #include <stdint.h>
 
 #define PT_FIX 256   /* vertex units a metre */
+#define PT_FAR_Q 4   /* the far picture: vertex units a metre; FAR_KV in its vertices' codes */
+#define PT_FAR_KV 3
 /* a 20 m piece of a part's picture: at pt_blob + off, nv vertex numbers (ib bits, the part's), then ntri
    triangles: three numbers into those (world.h: pt_vnum), then 1 for the material before or 0 and the
    material (5 bits) */
@@ -47,6 +50,9 @@ typedef struct {
   uint16_t start;
   int16_t bx0, bx1, bz0, bz1;
   uint32_t thumb; uint8_t tw, th;
+  uint32_t far;                /* its far picture: nfar pieces at pt_blob + far (render.c: far_piece), their */
+  uint16_t nfar, fkey;         /* colours fkb bits each, from pt_farkey + fkey (material | colour << 8) */
+  uint8_t fkb;
 } pt_track;
 
 #define PT_NPARTS 65
@@ -58,7 +64,7 @@ typedef struct {
 #define PT_KREN 2
 #define PT_BLK 32             /* physics triangles in a block: its 48 bits at pt_part.col: where it starts
                               (16), the next new vertex there (12), its cells x0, x1, z0, z1 (5 each) */
-#define PT_BLOB_SIZE 69499       /* data.bin: its bit fields, then 5 bytes (each is read 4 or 5 bytes at a time) */
+#define PT_BLOB_SIZE 94955       /* data.bin: its bit fields, then 5 bytes (each is read 4 or 5 bytes at a time) */
 #define PT_NMAT 21
 #define PT_M_ROAD 0
 #define PT_M_ROAD_EDGE_RED 1
@@ -105,6 +111,7 @@ extern const uint32_t pt_masks[214];
 extern const uint16_t pt_tcells[611];
 extern const uint8_t pt_tpal[125];
 extern const pt_spec pt_specs[10];
+extern const uint16_t pt_farkey[28];
 extern const pt_track pt_tracks[PT_NTRACKS];
 extern const int8_t pt_orient[216];
 extern const uint16_t pt_envmat[189];

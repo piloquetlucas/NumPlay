@@ -22,6 +22,13 @@ __attribute__((used, externally_visible)) uint32_t perf_out[16], perf_done;
 /* (for a profile of the slow frames: the frame going on, and each frame's work in ms) */
 __attribute__((used, externally_visible)) volatile uint32_t perf_frame;
 __attribute__((used, externally_visible)) uint8_t perf_ms[4096];
+/* (for comparing pictures' cost: perf_q, when set by the emulator, the quality + 1 every frame is drawn at; perf_phys,
+   the physics' ms in all) */
+__attribute__((used, externally_visible)) volatile uint32_t perf_q;
+/* (for tools/armpic.py: perf_view set, one picture as tests/play.c's view draws it: the run perf_view - 1 ms on, at
+   quality perf_q - 1, then perf_done) */
+__attribute__((used, externally_visible)) volatile uint32_t perf_view;
+__attribute__((used, externally_visible)) uint32_t perf_phys;
 
 void plat_push(int x, int y, int w, int h, const uint16_t *px) {
   eadk_display_push_rect((eadk_rect_t){(uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h}, (const eadk_color_t *)px);
@@ -60,7 +67,18 @@ int main(void) {
   chase_reset(&chase, car.pos, car.rot);
   memset(&ui, 0, sizeof ui);
   ui.screen = V_RACE, ui.started = 1;
-  rd_detail = RD_LEVELS - 1;
+  rd_detail = perf_q ? (int)perf_q - 1 : RD_LEVELS - 1;
+  if (perf_view) {
+    for (uint32_t k = 0; k + 1 < perf_view; k++) {
+      car_step(&car, next_keys());
+      if (k % 33 == 0) chase_update(&chase, &cam, 0.033f, car.pos, car.rot, car.speed);
+    }
+    car_look look = car_look_of(&car);
+    chase_update(&chase, &cam, 0.0f, look.pos, look.rot, car.speed);
+    pt_render(&sv, &car, &cam, &look, NULL, &ui);
+    perf_done = 1;
+    for (;;) eadk_timing_msleep(1000);
+  }
   uint32_t dt = 33, f = 0;
   /* (the race waits at the start for a driving key: the picture settles meanwhile) */
   for (int i = 0; i < 30; i++) {
@@ -89,6 +107,8 @@ int main(void) {
     else perf_out[4 + rd_detail - 3]++;
     rd_adapt(spent);
     rd_ease = 0;
+    perf_phys += t1 - t0;
+    if (perf_q) rd_detail = (int)perf_q - 1;
     dt = spent > 33 ? spent : 33;     /* (the game's frames: 33 ms at least on these calculators) */
   }
   perf_out[8] = car.finish;

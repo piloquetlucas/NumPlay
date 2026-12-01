@@ -67,7 +67,7 @@ In the menus, the arrows choose, **OK** picks and **Back** goes back. 8, 4, 6, 2
 ## Good to know
 
 * **Quit game** in the pause menu asks first: keep racing, go back to the tracks, or quit.
-* On the busiest stretches the picture gets simpler as needed, the far scenery first, then fewer pixels, so that the race keeps going at 30 frames a second, even on the N0110.
+* The whole track is drawn, to the horizon and every pixel: the parts near you in full, the rest of the track as a simpler model of its own. On the busiest stretches the full parts stop nearer, so that the race keeps going at 30 frames a second, even on the N0110.
 * The ghosts take up to 12 KB in `polytrack_ghosts.sav`. There is no music or sound: the calculator has no speaker.
 
 ## Credits

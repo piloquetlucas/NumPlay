@@ -1,5 +1,6 @@
-/* The 3D picture (render.c): PolyTrack's sky, ground and mountains, the track's parts lit by its sun, the car, its
- * shadow and the ghost, as flat triangles drawn with a depth buffer a strip of the screen at a time. */
+/* The 3D picture (render.c): PolyTrack's sky, ground and mountains, the whole track lit by its sun (its parts near the
+ * camera, its far picture beyond), the car, its shadow and the ghost, as flat triangles drawn with a depth buffer a
+ * strip of the screen at a time, every pixel. */
 #ifndef PT_RENDER_H
 #define PT_RENDER_H
 #include "car.h"
@@ -31,13 +32,17 @@ car_look car_look_mix(const car_look *a, const car_look *b, float t);
 
 extern const uint32_t rd_paints[8];   /* the car colours */
 #define RD_LEVELS 7
-extern int rd_detail;                  /* 0..RD_LEVELS-1: the picture's quality; lowered when a frame is slow */
-extern bool rd_half, rd_halfx;         /* half the rows, each drawn twice (the lowest qualities); and of the columns */
+extern int rd_detail;                  /* 0..RD_LEVELS-1: the picture's quality (how far the parts keep their own
+                                          shape); lowered when a frame is slow */
 void rd_adapt(uint32_t spent_ms);      /* after each frame in 3D, its work in ms: the quality for the next */
 extern int rd_ease;                    /* this frame drawn this many levels lower (rd_ease_for) */
 void rd_ease_for(uint32_t physics_ms); /* before drawing: the physics took this long */
-#define RD_MAX_TRIS 1700              /* triangles in a frame, at most */
-extern int rd_tris, rd_dropped, rd_mtris, rd_chunks;   /* the last frame: triangles kept, some left out, of the mountains; chunks */
+#define RD_MAX_TRIS 2000              /* triangles in a frame, at most */
+extern int rd_tris, rd_dropped, rd_mtris, rd_chunks;   /* the last frame: triangles kept, some left out, of the
+                                                         mountains; the parts' chunks drawn */
+extern int rd_far;                     /* the last frame: the far picture's pieces drawn */
+extern float rd_near_fix;              /* (tests) when above 0, the parts kept to this distance at any quality */
+extern int rd_only_cell;               /* (tests) when not 0, only the track's cell rd_only_cell - 1 drawn */
 
 void rd_begin(const camera_t *cam, int env, int sun, bool sky_only);
 void rd_track(void);
