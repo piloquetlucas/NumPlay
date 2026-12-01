@@ -117,6 +117,15 @@ void world_box(const pt_inst *in, v3 *lo, v3 *hi) {
   box_apply(world_orient(in), world_origin(in), l, h, lo, hi);
 }
 
+void world_cell(int c, void (*f)(int i, const pt_inst *in, void *ctx), void *ctx) {
+  const pt_track *t = W.t;
+  for (int i = pt_tcells[t->cell + c]; i < pt_tcells[t->cell + c + 1]; i++) {
+    pt_inst in;
+    inst_at(i, c, &in);
+    f(i, &in, ctx);
+  }
+}
+
 void world_query(v3 lo, v3 hi, void (*f)(int i, const pt_inst *in, void *ctx), void *ctx) {
   const pt_track *t = W.t;
   float reach = (float)t->reach;

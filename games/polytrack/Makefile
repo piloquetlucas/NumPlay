@@ -4,13 +4,15 @@
 #   make host       build/play: the game on a computer, for tests and pictures
 #   make test       every track driven to the finish, the checkpoints, respawns and restarts, the physics,
 #                   saves (kept, damaged, storage full), random keys and the same runs to the same hashes on every
-#                   computer (with the sanitizers)
+#                   computer, the far pictures where the parts are, every row drawn (with the sanitizers)
 #   make armcheck   the same runs on the calculator's processor (in tools/emu.py), to the same hashes
 #   make armperf    each track's run drawn at an N0110's speed (in tools/emu.py): the frame rate
+#   make armpic     the race's picture on the calculator's processor (in tools/emu.py) the same as on a computer
 #   make data       src/data.bin, src/data.c, src/data.h, src/logo.h and src/icon.png from PolyTrack's web build
 #                   (POLYTRACK_WEB=its folder; Python with numpy, DracoPy and Pillow): every official track in
-#                   build/full (tools/pack.py), then the tracks kept made small (tools/shrink.py; TRACKS="Summer 1"
-#                   "Winter 1" "Desert 3" by default) and tests/routes.h with their runs
+#                   build/full (tools/pack.py), then the tracks kept made small, with their far pictures
+#                   (tools/shrink.py; TRACKS="Summer 1" "Winter 1" "Desert 3" by default) and tests/routes.h with
+#                   their runs
 #   make module     the game as a NumPlay module (output/module.o): NumPlay brings the C library, maths, drawing
 #                   and fonts
 Q ?= @
@@ -44,7 +46,7 @@ LDFLAGS += -Wl,--gc-sections -flinker-output=nolto-rel
 RAM = 133652
 APP_SPACE = 2031616
 
-.PHONY: build check clean host test data armcheck armperf module
+.PHONY: build check clean host test data armcheck armperf armpic module
 build: $(BUILD_DIR)/polytrack.nwa
 
 # NumPlay: the game as a module (../../tools/npmodule.py). The C library, maths, the launcher's drawing (gfx.c,
@@ -90,6 +92,8 @@ $(BUILD_DIR)/armperf.nwa: tests/armperf.c tests/routes.h $(HOT) $(COLD_OBJ) $(HE
 	  $(BUILD_DIR)/icon.o -lm -o $@
 armperf: $(BUILD_DIR)/armperf.nwa
 	$(PYTHON) tools/armperf.py $<
+armpic: $(BUILD_DIR)/armperf.nwa build/play
+	$(PYTHON) tools/armpic.py $< build/play
 
 $(BUILD_DIR)/icon.o: src/icon.png | $(BUILD_DIR)
 	@echo "ICON    $<"

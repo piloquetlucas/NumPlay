@@ -1,6 +1,7 @@
 /* PolyTrack on a computer, for tests and pictures (make host, make test).
  *
- *   play test DIR            the data read back (tools/shrink.py) and the physics gathered as the game did; every
+ *   play test DIR            the data read back (tools/shrink.py) and the physics gathered as the game did; the far
+ *                            pictures against the parts (PICS=folder: some saved), every row of the race drawn; every
  *                            track driven to the finish by its recorded run, to the same frame and
  *                            hash on every computer; the checkpoints in order, respawns, restarts; the whole app
  *                            through its keys, every track one after the other; saves written and read back,
@@ -214,8 +215,167 @@ static void test_data(void) {
     ok &= pt_tcells[tr->cell + tr->gw * tr->gh] == tr->ninst;
     if (!ok) bad++, printf("%s's parts placed are wrong\n", tr->name);
   }
+  /* the far picture (render.c: far_piece): each track's pieces one after the other, each in one of its cells with parts
+     in it, their vertices each new one in turn and within the piece's size, every triangle's colour in the track's
+     list, as many bytes as the head says */
+  for (int t = 0; t < PT_NTRACKS; t++) {
+    const pt_track *tr = &pt_tracks[t];
+    int nkeys = (t + 1 < PT_NTRACKS ? pt_tracks[t + 1].fkey : (int)(sizeof pt_farkey / sizeof pt_farkey[0])) - tr->fkey;
+    const uint8_t *h = pt_blob + tr->far;
+    bool ok = tr->nfar > 0 && nkeys > 0 && (1 << tr->fkb) >= nkeys;
+    int ntris = 0;
+    for (int i = 0; i < tr->nfar && ok; i++) {
+      uint32_t len = pt_bits(h, 0, 12), ntri = pt_bits(h, 12, 10), nv = pt_bits(h, 22, 8) + 1, cell = pt_bits(h, 30, 8);
+      int ext[3] = {(int)pt_bits(h, 80, 8) * PT_FAR_Q, (int)pt_bits(h, 88, 8) * PT_FAR_Q, (int)pt_bits(h, 96, 8) * PT_FAR_Q};
+      ok &= cell < (uint32_t)(tr->gw * tr->gh) && pt_tcells[tr->cell + cell] < pt_tcells[tr->cell + cell + 1] && ntri > 0;
+      static int16_t qv[256][3];
+      pt_reader r = {h + 13, 0};
+      int next = 0;
+      for (uint32_t k = 0; k < ntri && ok; k++) {
+        int iv[3];
+        for (int j = 0; j < 3; j++) {
+          if (!pt_get(&r, 1)) {
+            iv[j] = pt_vback(&r, next, PT_KREN);
+            ok &= iv[j] >= 0 && iv[j] < next;
+            continue;
+          }
+          ok &= next < (int)nv;
+          if (!ok) break;
+          const int16_t *r0 = j ? qv[iv[0]] : next ? qv[next - 1] : NULL;
+          const int16_t *r1 = j > 1 ? qv[iv[1]] : j == 1 && next ? qv[next - 1] : NULL;
+          for (int a = 0; a < 3; a++) {
+            int b0 = r0 ? r0[a] : 0;
+            if (pt_get(&r, 1)) qv[next][a] = (int16_t)b0;
+            else if (pt_get(&r, 1)) qv[next][a] = (int16_t)(r1 ? r1[a] : 0);
+            else {
+              int n = __builtin_ctz(pt_bits(r.p, r.bit, 16) | 0x10000u);
+              r.bit += (uint32_t)n + 1;
+              uint32_t m = (1u << n) | pt_get(&r, n), z = ((m - 1u) << PT_FAR_KV) | pt_get(&r, PT_FAR_KV);
+              qv[next][a] = (int16_t)(b0 + ((z & 1) ? -(int)((z + 1) >> 1) : (int)(z >> 1)));
+            }
+            ok &= qv[next][a] >= 0 && qv[next][a] <= ext[a];
+          }
+          iv[j] = next++;
+        }
+        ok &= iv[0] != iv[1] && iv[1] != iv[2] && iv[0] != iv[2];
+        if (!pt_get(&r, 1)) ok &= (int)pt_get(&r, tr->fkb) < nkeys;
+      }
+      ok &= next == (int)nv && 13 + (r.bit + 7) / 8 == len;
+      ntris += (int)ntri;
+      h += len;
+    }
+    uint32_t to = t + 1 < PT_NTRACKS ? pt_tracks[t + 1].far : PT_BLOB_SIZE - 5;
+    ok &= (uint32_t)(h - pt_blob) == to;
+    CHECK(ok, "%s's far picture is wrong", tr->name);
+    printf("%-9s far picture: %d pieces, %d triangles\n", tr->name, tr->nfar, ntris);
+  }
   CHECK(!bad, "%d parts or tracks with wrong data", bad);
   CHECK(end + 4 <= PT_BLOB_SIZE, "data.bin is read past its end (%u bytes)", end);
+}
+
+/* ---------------------------------------------------------------- the pictures */
+static uint16_t pic[3][240][320];
+static void draw_view(const camera_t *c, bool track, uint16_t (*out)[320]) {
+  rd_begin(c, W.t->env, W.t->sun, false);
+  if (track) rd_track();
+  static color_t st[320 * 24];
+  color_t *old = gfx_buf;
+  gfx_buf = st;
+  for (int y = 0; y < 240; y += 24) {
+    gfx_y0 = y, gfx_y1 = y + 24;
+    rd_draw();
+    memcpy(out[y], st, sizeof st);
+  }
+  gfx_buf = old;
+}
+static camera_t view_cam(v3 p, v3 at) {
+  camera_t c;
+  c.pos = p, c.fwd = vnorm(vsub(at, p));
+  c.right = vnorm(vcross(c.fwd, V3(0.0f, 1.0f, 0.0f)));
+  c.up = vcross(c.right, c.fwd);
+  c.fov = 70.0f;
+  return c;
+}
+/* the far picture where the parts are: each cell of each track seen from two sides, drawn as its parts, then as its
+   far picture: the same pixels covered (the far picture leaves out the faces thinner than 1.5 m: the barriers), of
+   much the same colours there; and every row of the race drawn, at any quality */
+static int count_twice(uint16_t (*p)[320]) {
+  int n = 0;
+  for (int y = 0; y < 240; y += 2) n += !memcmp(p[y], p[y + 1], sizeof p[y]);
+  return n;
+}
+static void test_pictures(void) {
+  for (int t = 0; t < PT_NTRACKS; t++) {
+    world_load(t);
+    const pt_track *tr = W.t;
+    W.mseg = 0;                     /* (no mountains: the track alone against the ground) */
+    long both = 0, either = 0, close = 0;
+    int cells = 0;
+    rd_detail = RD_LEVELS - 1;
+    for (int c = 0; c < tr->gw * tr->gh; c++) {
+      if (pt_tcells[tr->cell + c] == pt_tcells[tr->cell + c + 1]) continue;
+      v3 mid = V3((float)(tr->gx0 + c % tr->gw) * 40.0f + 20.0f, 0.0f, (float)(tr->gz0 + c / tr->gw) * 40.0f + 20.0f);
+      pt_inst in;
+      world_inst(pt_tcells[tr->cell + c], &in);
+      mid.y = world_origin(&in).y;
+      cells++;
+      for (int v = 0; v < 2; v++) {
+        v3 eye = vadd(mid, v ? V3(-45.0f, 30.0f, 35.0f) : V3(40.0f, 50.0f, -25.0f));
+        camera_t cam = view_cam(eye, mid);
+        rd_only_cell = c + 1;
+        draw_view(&cam, false, pic[0]);
+        rd_near_fix = 1e5f;         /* (as its parts) */
+        draw_view(&cam, true, pic[1]);
+        bool full = !rd_dropped;
+        rd_near_fix = 1e-3f;        /* (as the far picture: the camera is in another cell) */
+        draw_view(&cam, true, pic[2]);
+        rd_near_fix = 0.0f, rd_only_cell = 0;
+        CHECK(full && !rd_dropped, "%s, cell %d: room for all of it", tr->name, c);
+        for (int y = 0; y < 240; y++)
+          for (int x = 0; x < 320; x++) {
+            bool a = pic[1][y][x] != pic[0][y][x], b = pic[2][y][x] != pic[0][y][x];
+            both += a && b, either += a || b;
+            if (a && b) {
+              uint16_t p = pic[1][y][x], q = pic[2][y][x];
+              int dr = abs((p >> 11) - (q >> 11)) * 2, dg = abs((p >> 5 & 63) - (q >> 5 & 63)), db = abs((p & 31) - (q & 31)) * 2;
+              close += dr <= 8 && dg <= 8 && db <= 8;
+            }
+          }
+        if (getenv("PICS") && c % 10 == 0) {
+          /* (PICS=folder: some of the pictures saved, the parts then the far picture) */
+          for (int k = 1; k < 3; k++) {
+            memcpy(fb, pic[k], sizeof fb);
+            char name[48];
+            snprintf(name, sizeof name, "far_t%d_c%d_v%d_%s", t + 1, c, v, k == 1 ? "parts" : "far");
+            shot(getenv("PICS"), name);
+          }
+        }
+      }
+    }
+    double iou = either ? (double)both / (double)either : 0.0, same = both ? (double)close / (double)both : 0.0;
+    printf("%-9s far picture against its parts (%d cells): %.1f %% of the pixels covered the same, %.1f %% of those "
+           "of nearly the same colour\n", tr->name, cells, 100.0 * iou, 100.0 * same);
+    CHECK(iou > 0.85 && same > 0.85, "%s's far picture is not where its parts are", tr->name);
+    /* every row its own: the race at the lowest quality has no more rows drawn twice than at the highest (half the
+       rows, as the game once drew them at its lowest qualities, would be 120) */
+    world_load(t);
+    route_load(t);
+    car_reset(&c1);
+    chase_t ch;
+    camera_t c;
+    chase_reset(&ch, c1.pos, c1.rot);
+    for (uint32_t f = 0; f < 12000; f++) {
+      car_step(&c1, route_keys(f));
+      if (f % 33 == 0) chase_update(&ch, &c, 0.033f, c1.pos, c1.rot, c1.speed);
+    }
+    rd_detail = 0;
+    draw_view(&c, true, pic[1]);
+    rd_detail = RD_LEVELS - 1;
+    draw_view(&c, true, pic[2]);
+    int twice = count_twice(pic[1]), twice6 = count_twice(pic[2]);
+    CHECK(twice <= twice6 + 4, "%s: %d pairs of rows drawn the same at the lowest quality (%d at the highest)",
+          tr->name, twice, twice6);
+  }
 }
 
 /* the physics' triangles near a point, gathered as the game did with its 5 m grids (each cell's triangles by
@@ -954,6 +1114,7 @@ int main(int argc, char **argv) {
 #define PART(name, call) if (want(only, name)) { call; fflush(stdout); }
     PART("data", test_data());
     PART("gather", test_gather());
+    PART("pictures", test_pictures());
     PART("runs", test_runs());
     PART("checkpoints", test_checkpoints());
     PART("respawn", test_respawn());

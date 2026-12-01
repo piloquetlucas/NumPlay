@@ -65,6 +65,13 @@ static inline int pt_vnum(pt_reader *r, int *next, int k) {
   uint32_t m = (1u << n) | pt_get(r, n);
   return *next - 1 - (int)(((m - 1u) << k) | pt_get(r, k));
 }
+/* (its second case: 0 read already) */
+static inline int pt_vback(pt_reader *r, int next, int k) {
+  int n = __builtin_ctz(pt_bits(r->p, r->bit, 16) | 0x10000u);
+  r->bit += (uint32_t)n + 1;
+  uint32_t m = (1u << n) | pt_get(r, n);
+  return next - 1 - (int)(((m - 1u) << k) | pt_get(r, k));
+}
 /* a part's physics triangles, from the first (after the blocks' heads, PT_BLK) */
 static inline pt_reader pt_col_reader(const pt_part *p) {
   pt_reader r = {pt_blob + p->col + 6u * (uint32_t)((p->ncol + PT_BLK - 1) / PT_BLK), 0};
@@ -77,7 +84,8 @@ const int8_t *world_orient(const pt_inst *in);
 v3 world_origin(const pt_inst *in);
 v3 world_apply(const pt_inst *in, v3 local);       /* part space -> world */
 void world_box(const pt_inst *in, v3 *lo, v3 *hi); /* the instance's world box */
-/* calls f for every instance whose box meets [lo, hi] */
+/* calls f for every instance in the track's 40 m cell c (0 .. gw gh - 1, x first), or whose box meets [lo, hi] */
+void world_cell(int c, void (*f)(int i, const pt_inst *in, void *ctx), void *ctx);
 void world_query(v3 lo, v3 hi, void (*f)(int i, const pt_inst *in, void *ctx), void *ctx);
 /* physics triangles meeting the box (and the mountains near it); returns how many (at most max) */
 int world_gather(v3 lo, v3 hi, wtri *out, int max);

@@ -11,7 +11,9 @@ Summer 1, Winter 1 and Desert 3) and the parts they use, packed into bit fields:
   * its picture: the simplified detail only (pack.py's second), 20 m pieces of it with their vertex numbers and
     triangles (three numbers and a material; the normals are worked out on the calculator);
   * each track's parts at the bits they need (the part, its turn, colour and hidden faces from small lists, its
-    place from its 40 m cell's corner).
+    place from its 40 m cell's corner);
+  * each track's far picture (build_far): its parts' pictures in place, made one mesh a 40 m cell at a time, the faces
+    nobody sees left out, simplified again, so that the whole track is drawn to the horizon.
 
 Everything in data.bin is read a bit field at a time from bytes, so it is the same on every computer. Also writes
 tests/routes.h: the runs of tests/routes_all.h (every official track's) of the tracks kept."""
@@ -119,6 +121,243 @@ def load_full(d):
     F['part_id'] = ints(table(c, 'pt_part_id['))
     F['c'], F['h'] = c, h
     return F
+
+
+# ------------------------------------------------------------------ the far picture
+# Far from the camera the game draws each track as one mesh of its own, cut by its 40 m cells (as its parts are
+# placed: pt_tcells), so that each cell is drawn either as its parts (near) or as this (far), never both (render.c):
+#   * the parts' simplified pictures put in place, the faces hidden between parts (each part's own hidden faces, and
+#     faces lying on one another back to back) and the faces looking down left out, materials of nearly the same
+#     look made one (FAR_MERGE);
+#   * each cell's mesh simplified again (FAR_TOL m), its thin faces (under FAR_THIN m across) left out;
+#   * cut into pieces of at most 256 vertices, at 1/FAR_Q m from the piece's corner (far_encode).
+FAR_TOL, FAR_THIN, FAR_Q, FAR_KV = 2.0, 1.5, 4, 3
+# a piece's head: its bytes (head included), triangles, vertices - 1, cell, corner (x, y, z, 1/FAR_Q m, 14 bits
+# each, two's complement) and size (x, y, z, whole metres, at most 255)
+FAR_HEAD = [12, 10, 8, 8, 14, 14, 14, 8, 8, 8]
+FAR_HEAD_BYTES = 13
+M_ROAD, M_EDGE_RED, M_EDGE_WHITE, M_BARRIER, M_FIN_WHITE, M_FIN_BLACK, M_FIN, M_START, M_CP, M_WALL, M_WALL_DETAIL, \
+    M_BLOCK, M_PILLAR, M_PILLAR_EDGE, M_WT, M_WT_BOTTOM, M_WT_SIDES, M_SIGN_RED, M_SIGN_BLACK, M_SIGN_YELLOW, \
+    M_EDGE = range(21)
+FAR_MERGE = {M_EDGE_RED: M_ROAD, M_EDGE_WHITE: M_ROAD, M_EDGE: M_ROAD, M_START: M_ROAD, M_FIN_BLACK: M_FIN_WHITE,
+             M_FIN: M_FIN_WHITE, M_WALL_DETAIL: M_WALL, M_PILLAR_EDGE: M_PILLAR, M_SIGN_RED: M_SIGN_YELLOW,
+             M_SIGN_BLACK: M_SIGN_YELLOW}
+
+
+def far_world(F, T, orient):
+    """the track's parts' pictures (pack.py's simplified detail) in the world: [cell, (material, colour), a, b, c]"""
+    import numpy as np
+    env, sun, i0, ni, m0, c0, gx0, gz0, gw, gh = T[:10]
+    cells = F['tcells'][c0:c0 + gw * gh + 1]
+    parts, chunks, insts, pool, cvidx, rtri = F['parts'], F['chunks'], F['insts'], F['pool'], F['cvidx'], F['rtri']
+    out = []
+    for c in range(gw * gh):
+        for i in range(cells[c], cells[c + 1]):
+            x, z, part, ori, color, y, mask, _ = insts[i0 + i]
+            P = parts[part]
+            vbase, simple, custom = P[0], P[15], P[17]
+            M = np.array(orient[ori * 9:ori * 9 + 9], float).reshape(3, 3)
+            o = np.array([x * 5.0, y * 5.0, z * 5.0])
+            msk = F['masks'][m0 + mask] if simple else 0xFFFFFFFF
+            for ch in range(P[3]):
+                vf, nv, _, nt, tf = chunks[P[2] + ch][5:10]
+                for t in range(nt):
+                    if t < 32 and not (msk >> t) & 1:
+                        continue
+                    a, b, cc, mat = rtri[(tf + t) * 7:(tf + t) * 7 + 4]
+                    vs = [M @ (np.array(pool[(vbase + cvidx[vf + li]) * 3:(vbase + cvidx[vf + li]) * 3 + 3], float)
+                               / 256.0) + o for li in (a, b, cc)]
+                    # (the colour as the picture uses it: another world's materials, or a block's own colour)
+                    col = color if 1 <= color <= 3 or (custom and 32 <= color <= 40 and mat == M_BLOCK) else 0
+                    out.append([c, (FAR_MERGE.get(mat, mat), col), vs[0], vs[1], vs[2]])
+    return out
+
+
+def far_hidden(tris):
+    """the faces looking down, and those lying on others back to back, left out"""
+    import collections
+    import numpy as np
+
+    def nrm(t):
+        n = np.cross(t[3] - t[2], t[4] - t[2])
+        ln = np.linalg.norm(n)
+        return n / ln if ln > 1e-9 else None
+    keep, planes, normal = [], collections.defaultdict(list), {}
+    for i, t in enumerate(tris):
+        n = nrm(t)
+        if n is None or n[1] < -0.7:
+            continue
+        normal[i] = n
+        key = (round(n[0] * 200), round(n[1] * 200), round(n[2] * 200), round(float(n @ t[2]) * 20))
+        planes[key].append(i)
+        keep.append(i)
+
+    def inside(p, a, b, c, n):
+        return all(np.dot(np.cross(v - u, p - u), n) >= -1e-6 for u, v in ((a, b), (b, c), (c, a)))
+    gone = set()
+    for key, lst in planes.items():
+        opp = []
+        for dd in (-1, 0, 1):
+            opp += planes.get((-key[0], -key[1], -key[2], -key[3] + dd), [])
+        if not opp:
+            continue
+        for i in lst:
+            t, n = tris[i], normal[i]
+            cen = (t[2] + t[3] + t[4]) / 3
+            if all(any(inside(s, tris[j][2], tris[j][3], tris[j][4], -n) for j in opp)
+                   for s in [cen] + [cen + (v - cen) * 0.9 for v in t[2:5]]):
+                gone.add(i)
+    return [tris[i] for i in keep if i not in gone]
+
+
+def far_cell(tris):
+    """a cell's faces simplified, the thin ones left out"""
+    import numpy as np
+    from simplify import simplify
+
+    def across(t):
+        a, b, c = t[1], t[2], t[3]
+        ln = max(np.linalg.norm(b - a), np.linalg.norm(c - b), np.linalg.norm(a - c))
+        return np.linalg.norm(np.cross(b - a, c - a)) / ln
+    out = simplify(tris, FAR_TOL)
+    out = simplify([t for t in out if across(t) >= FAR_THIN], FAR_TOL)
+    return out
+
+
+def far_pieces(tris):
+    """cut into pieces of at most 256 vertices (halves along the longer side)"""
+    import numpy as np
+    verts = {tuple(np.round(v * FAR_Q).astype(int)) for t in tris for v in t[1:4]}
+    if len(verts) <= 256:
+        return [tris]
+    cen = np.array([(t[1] + t[2] + t[3]) / 3 for t in tris])
+    ax = 0 if np.ptp(cen[:, 0]) >= np.ptp(cen[:, 2]) else 2
+    order = sorted(range(len(tris)), key=lambda i: cen[i][ax])
+    h = len(order) // 2
+    return far_pieces([tris[i] for i in order[:h]]) + far_pieces([tris[i] for i in order[h:]])
+
+
+def far_encode(tris, keys, cell):
+    """a piece: its head (FAR_HEAD), then its triangles: three vertex numbers each (pt_vnum), each new vertex right
+    after its number (far_vertex), then 1 for the colour before or 0 and its number in the track's keys"""
+    q = [[tuple(int(round(c * FAR_Q)) for c in v) for v in t[1:4]] + [t[0]] for t in tris]
+    q = [t for t in q if len({t[0], t[1], t[2]}) == 3]
+    if not q:
+        return b''
+    lo = [min(v[a] for t in q for v in t[:3]) for a in range(3)]
+    hi = [max(v[a] for t in q for v in t[:3]) for a in range(3)]
+    q = [[tuple(v[a] - lo[a] for a in range(3)) for v in t[:3]] + [t[3]] for t in q]
+    # (the order: from face to neighbouring face, a colour at a time)
+    by_v = {}
+    for i, t in enumerate(q):
+        for v in t[:3]:
+            by_v.setdefault(v, []).append(i)
+    done, ordered = [False] * len(q), []
+    for start in sorted(range(len(q)), key=lambda i: (q[i][3], min(q[i][:3]))):
+        stack = [start]
+        while stack:
+            i = stack.pop()
+            if done[i]:
+                continue
+            done[i] = True
+            ordered.append(q[i])
+            nb = [j for v in q[i][:3] for j in by_v[v] if not done[j]]
+            nb.sort(key=lambda j: (q[j][3] != q[i][3], -sum(v in q[i][:3] for v in q[j][:3])))
+            stack.extend(reversed(nb))
+    num, vl = {}, []
+    tb = Bits()
+    nxt, key = 0, -1
+    kb = bits_for(len(keys))
+
+    def vcost(v, refs):
+        if v[0] == refs[0][0] and v[1] == refs[0][1] and v[2] == refs[0][2]:
+            return 0
+        c = 0
+        for a in range(3):
+            if v[a] == refs[0][a]:
+                c += 1
+            elif v[a] == refs[1][a]:
+                c += 2
+            else:
+                d = v[a] - refs[0][a]
+                z = 2 * d if d >= 0 else -2 * d - 1
+                c += 2 + 2 * (((z >> FAR_KV) + 1).bit_length() - 1) + 1 + FAR_KV
+        return c
+    for t in ordered:
+        best = None
+        for r in range(3):
+            rv = t[r:3] + t[:r]
+            cost, n2, known = 0, nxt, []
+            for v in rv:
+                if v in num:
+                    z = n2 - 1 - num[v]
+                    cost += 2 + 2 * max(0, ((z >> KREN) + 1).bit_length() - 1) + KREN
+                else:
+                    cost += 1 + vcost(v, known + ([vl[-1]] if vl else []) + [(0, 0, 0)] * 2)
+                    n2 += 1
+                known.append(v)
+            if best is None or cost < best[0]:
+                best = (cost, rv)
+        known = []
+        for v in best[1]:
+            if v in num:
+                nxt = tb.vertex(num[v], nxt, KREN)
+            else:
+                nxt = tb.vertex(len(vl), nxt, KREN)
+                refs = known + ([vl[-1]] if vl else []) + [(0, 0, 0)] * 2
+                far_vertex(tb, v, refs)
+                num[v] = len(vl)
+                vl.append(v)
+            known.append(v)
+        k = keys.index(t[3])
+        if k == key:
+            tb.put(1, 1)
+        else:
+            tb.put(0, 1), tb.put(k, kb)
+        key = k
+    body = tb.bytes()
+    ext = [(hi[a] - lo[a] + FAR_Q - 1) // FAR_Q + 1 for a in range(3)]
+    assert max(ext) <= 255, ext
+    h = Bits()
+    vals = [len(body) + FAR_HEAD_BYTES, len(ordered), len(vl) - 1, cell] + [lo[a] & 0x3FFF for a in range(3)] + ext
+    for v, w in zip(vals, FAR_HEAD):
+        h.put(v, w)
+    assert h.n == 8 * FAR_HEAD_BYTES and len(vl) <= 256 and len(ordered) < 1024 and cell < 256
+    assert all(-(1 << 13) <= lo[a] < (1 << 13) for a in range(3)) and len(body) + FAR_HEAD_BYTES < 4096
+    return h.bytes() + body
+
+
+def far_vertex(b, v, refs):
+    """a new vertex (1/FAR_Q m from the piece's corner) from the vertices before it in its triangle, then the last
+    new one: each coordinate 1 the first's, 01 the second's, or 00 and the change from the first's (zigzagged,
+    Exp-Golomb with FAR_KV low bits)"""
+    for a in range(3):
+        if v[a] == refs[0][a]:
+            b.put(1, 1)
+        elif v[a] == refs[1][a]:
+            b.put(2, 2)
+        else:
+            b.put(0, 2)
+            d = v[a] - refs[0][a]
+            b.eg(2 * d if d >= 0 else -2 * d - 1, FAR_KV)
+
+
+def build_far(F, T, orient):
+    """a track's far pieces (their bytes, one after the other) and its colours"""
+    import collections
+    tris = far_hidden(far_world(F, T, orient))
+    percell = collections.defaultdict(list)
+    for t in tris:
+        percell[t[0]].append((t[1], t[2], t[3], t[4]))
+    cells = {c: far_cell(tl) for c, tl in sorted(percell.items())}
+    keys = sorted({t[0] for tl in cells.values() for t in tl})
+    out = []
+    for c, tl in cells.items():
+        for piece in far_pieces(tl):
+            data = far_encode(piece, keys, c)
+            if data:
+                out.append(data)
+    return out, keys
 
 
 # ------------------------------------------------------------------ packing
@@ -289,15 +528,30 @@ def main():
                          npo=len(pal_o), dx0=dx0, dz0=dz0, w=w))
         print('%-9s %4d parts placed, %2d bits each: %5d bytes' % (name, ni, sum(w), (ni * sum(w) + 7) // 8),
               file=sys.stderr)
+    # ---------------------------------------------------------------- the far picture
+    orient = ints(table(F['c'], 'pt_orient['))
+    fkeys = []
+    for t in trec:
+        pieces, keys = build_far(F, F['tracks'][t['id']][1], orient)
+        t['far'], t['nfar'], t['fkey'], t['fkb'] = len(blob), len(pieces), len(fkeys), bits_for(len(keys))
+        fkeys.extend(keys)
+        for data in pieces:
+            put(data)
+        print('%-9s far: %4d triangles, %3d pieces, %5d bytes' % (
+            t['name'], sum(int.from_bytes(d[:4], 'little') >> 12 & 1023 for d in pieces), len(pieces),
+            len(blob) - t['far']), file=sys.stderr)
     blob.extend(b'\0' * 5)            # (a bit field is read 4 or 5 bytes at a time)
     assert len(tpal) < 65536 and len(tcells) < 65536
 
     # ---------------------------------------------------------------- write
     H = ['/* PolyTrack\'s data, made by tools/shrink.py from what tools/pack.py makes of Kodub\'s web build of',
          ' * PolyTrack 0.6.3: %d of the official tracks, the parts they use (their physics exactly as the game\'s,' % len(keep),
-         ' * their picture simplified), the car, the materials. Do not edit. */',
+         ' * their picture simplified, and far off each track made one simpler mesh), the car, the materials. Do not',
+         ' * edit. */',
          '#ifndef PT_DATA_H', '#define PT_DATA_H', '#include <stdint.h>', '',
          '#define PT_FIX 256   /* vertex units a metre */',
+         '#define PT_FAR_Q %d   /* the far picture: vertex units a metre; FAR_KV in its vertices\' codes */' % FAR_Q,
+         '#define PT_FAR_KV %d' % FAR_KV,
          '/* a 20 m piece of a part\'s picture: at pt_blob + off, nv vertex numbers (ib bits, the part\'s), then ntri',
          '   triangles: three numbers into those (world.h: pt_vnum), then 1 for the material before or 0 and the',
          '   material (5 bits) */',
@@ -339,6 +593,9 @@ def main():
          '  uint16_t start;',
          '  int16_t bx0, bx1, bz0, bz1;',
          '  uint32_t thumb; uint8_t tw, th;',
+         '  uint32_t far;                /* its far picture: nfar pieces at pt_blob + far (render.c: far_piece), their */',
+         '  uint16_t nfar, fkey;         /* colours fkb bits each, from pt_farkey + fkey (material | colour << 8) */',
+         '  uint8_t fkb;',
          '} pt_track;', '',
          '#define PT_NPARTS %d' % len(prec),
          '#define PT_NTRACKS %d' % len(trec),
@@ -397,14 +654,15 @@ def main():
         C.append('  {%d, %d},' % s)
     C.append('};')
     H.append('extern const pt_spec pt_specs[%d];' % len(tspecs))
+    arr('uint16_t', 'pt_farkey', [k[0] | k[1] << 8 for k in fkeys])
     C.append('const pt_track pt_tracks[PT_NTRACKS] = {')
     for t in trec:
         C.append('  {"%s", %d, %d, %d, %d, %d, %d, %d, %d, {%s}, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, '
-                 '%d, %d, %d, %d, %d, %d, %d},' % (
+                 '%d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d},' % (
                      t['name'], t['id'], t['env'], t['sun'], t['inst'], t['ninst'], t['mask'], t['cell'], t['pal'],
                      ', '.join(map(str, t['w'])), t['npp'], t['npo'], t['dx0'], t['dz0'], t['gx0'], t['gz0'], t['gw'],
                      t['gh'], t['reach'], t['spec'], t['ncp'], t['nfin'], t['norders'], t['start'], t['bx0'], t['bx1'],
-                     t['bz0'], t['bz1'], t['thumb'], t['tw'], t['th']))
+                     t['bz0'], t['bz1'], t['thumb'], t['tw'], t['th'], t['far'], t['nfar'], t['fkey'], t['fkb']))
     C.append('};')
     H.append('extern const pt_track pt_tracks[PT_NTRACKS];')
     # the rest as pack.py wrote it: the turns, the materials, the car, the mountains
