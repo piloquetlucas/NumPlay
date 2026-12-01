@@ -95,6 +95,11 @@ GAMES = {
     # new game from the pause menu and its first square
     # past the title and the jaws, the first door: the runner runs right into the first pit; next time (only
     # the copy of the save left) the first door again, and another death
+    # three pieces placed (OK places the piece picked for you, then the next is picked), a move and a fourth: the
+    # best is kept; next time one piece, the best read back and kept
+    "blockblast": ("BlockBlast.nwa", "blockblast.sav",
+                   presses((1500, "ok"), (2000, "ok"), (2500, "exe"), (3000, "right"), (3300, "ok")), 4500,
+                   presses((1500, "ok"), (2000, "down")), 3000),
     # Play, serve, a brick or more: the best is kept; next time, Settings, screen shake off, back
     "breakout": ("BlockBreaker.nwa", "breakout.sav", presses((1500, "ok"), (2500, "ok")), 6000,
                  presses((1500, "down"), (1800, "ok"), (2100, "down"), (2400, "ok"), (2800, "back")), 4000),
@@ -275,6 +280,20 @@ def flappydunk_v1():
     for x in w[2:]:
         h = (h ^ x) * 0x01000193 & 0xFFFFFFFF
     return bytes([ord("F"), 1, 3, 2]) + struct.pack("<I", h) + struct.pack("<48I", *w[2:])
+
+
+_blockblast = {}
+
+
+def blockblast_ok(v, first):
+    """blockblast.sav: "BB", version 1, 0, then the best score (32 bits); the second session's no lower"""
+    if len(v) != 8 or v[:4] != b"BB\1\0":
+        return False
+    best = struct.unpack_from("<I", v, 4)[0]
+    if first:
+        _blockblast["best"] = best
+        return best > 0
+    return best >= _blockblast.get("best", 1)
 
 
 SEEDS = {
@@ -543,6 +562,8 @@ CHECKS = {
     # reinstall, from the copy, Down chose 2 v 2
     # "COOS", version 1, its size (104): levels 1 and 2 open in both modes; after the reinstall, from the copy, the same
     # "GSW2", version 1, 56 bytes with FNV-1a checksum; after the reinstall, restored from gswitch2_saves.py
+    # "BB", version 1, the best (at 4): some points; then that best read back, kept or beaten
+    "blockblast": (lambda v: blockblast_ok(v, True), lambda v: blockblast_ok(v, False)),
     "breakout": (lambda v: len(v) == 12 and v[:2] == b"B\2" and v[4] == 1 and struct.unpack_from("<I", v, 8)[0] >= 10,
                  lambda v: v[4] == 0 and struct.unpack_from("<I", v, 8)[0] >= 1),  # best kept, shake off
     # Air Hockey and the easy computer chosen; then the normal computer and Tanks, the tallies of the six games kept
