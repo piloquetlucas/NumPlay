@@ -16,7 +16,8 @@ inspirés d'un autre ne sont pas affiliés à ses auteurs.
 
 ## Ce qui change par rapport à NumPlay
 
-- **Menu** : une grille fixe à la NumWorks (4 colonnes, une tuile colorée et le nom de chaque jeu).
+- **Menu** : une grille fixe à la NumWorks (4 colonnes, la petite icône et le nom de chaque jeu ; les
+  icônes font 22×22 pixels en 16 couleurs, affichées en double, `tools/make_icons.py`).
   Aucune animation, aucune capture d'écran, aucun fond animé : l'écran n'est redessiné que quand une
   touche change la sélection (et seulement les cases touchées), et entre deux appuis l'app attend dans
   la boucle d'événements de la calculatrice, processeur au repos.

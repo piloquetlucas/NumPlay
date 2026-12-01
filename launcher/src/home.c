@@ -1,9 +1,12 @@
 /* The home screen: a still grid of games, like the calculator's own home screen. Nothing moves and
  * nothing is drawn while no key is pressed: the screen is drawn once, then only the cells a key press
  * changes, and between presses the app waits for the next key in the calculator's event loop (which
- * sleeps the processor). Each game is a coloured tile with its initials, its name under it. The last
+ * sleeps the processor). Each game is its tiny icon (game_icons.c) drawn twice as big, or else a coloured tile with
+ * its initials, its name under it. The last
  * cell opens the settings. */
 #include "ui.h"
+#include "game_icons.h"
+#include <string.h>
 #include "../../games/common/np_text.h"
 
 #define COLS 4
@@ -58,6 +61,13 @@ static void initials(const char *s, char out[5]) {
   out[n] = 0;
 }
 
+static const np_game_icon_t *icon_of(int game) {
+  if (game < 0) return NULL;
+  for (const np_game_icon_t *i = np_game_icons; i->id; i++)
+    if (!strcmp(i->id, np_games[game].id)) return i;
+  return NULL;
+}
+
 static void cell_box(const home_t *h, int k, int *x, int *y) {
   *x = (k % COLS) * CELL_W;
   *y = HEADER_H + (k / COLS - h->top) * CELL_H;
@@ -75,14 +85,21 @@ static void draw_cell(const home_t *h, int k) {
   }
   int tx = x + (CELL_W - TILE) / 2, ty = y + 5;
   bool missing = game >= 0 && np_game_ram_missing(game);
-  gfx_rrect(tx, ty, TILE, TILE, 9, gfx_rgb(missing ? 0xB0B0B0 : tile_color(game)), 256);
-  if (game < 0) {
-    gfx_icon(&np_icon_gear, tx + (TILE - np_icon_gear.w) / 2, ty + (TILE - np_icon_gear.h) / 2, 0xFFFF, 256);
+  const np_game_icon_t *icon = icon_of(game);
+  if (icon) {
+    uint8_t px[NP_ICON * NP_ICON];
+    for (int j = 0; j < NP_ICON * NP_ICON; j++) px[j] = (uint8_t)(j & 1 ? icon->px[j >> 1] & 15 : icon->px[j >> 1] >> 4);
+    gfx_image(px, icon->pal, 16, NP_ICON, NP_ICON, tx, ty, TILE, TILE, 9, missing ? 160 : 0);
   } else {
-    char ini[5];
-    initials(np_games[game].title, ini);
-    const np_font_t *f = gfx_text_width(&np_font_title, ini) <= TILE - 6 ? &np_font_title : &np_font_body;
-    gfx_text_center(f, tx + TILE / 2, ty + TILE / 2 + f->ascent / 2 - 1, ini, 0xFFFF, 256);
+    gfx_rrect(tx, ty, TILE, TILE, 9, gfx_rgb(missing ? 0xB0B0B0 : tile_color(game)), 256);
+    if (game < 0) {
+      gfx_icon(&np_icon_gear, tx + (TILE - np_icon_gear.w) / 2, ty + (TILE - np_icon_gear.h) / 2, 0xFFFF, 256);
+    } else {
+      char ini[5];
+      initials(np_games[game].title, ini);
+      const np_font_t *f = gfx_text_width(&np_font_title, ini) <= TILE - 6 ? &np_font_title : &np_font_body;
+      gfx_text_center(f, tx + TILE / 2, ty + TILE / 2 + f->ascent / 2 - 1, ini, 0xFFFF, 256);
+    }
   }
   /* the name, cut to the cell */
   const char *title = item_title(game);
