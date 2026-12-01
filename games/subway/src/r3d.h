@@ -73,6 +73,7 @@ enum {
   P_NOHAZE = 8,
   P_DECAL2 = 16,    /* lies on a decal */
   P_DECAL3 = 32,    /* lies on that */
+  P_LATE = 64,      /* a floor: hides nothing that stands on it, so it comes after the other opaque ones */
 };
 void r_begin(void);
 void r_poly(const V3 *v, int n, uint32_t rgb, int flags, int alpha);

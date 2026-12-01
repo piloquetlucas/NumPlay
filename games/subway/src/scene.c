@@ -70,12 +70,8 @@ static void faces_make(void);
 void scene_init(void) {
   ground_tables();
   faces_make();
-  r_haze0 = 60, r_haze1 = 145;
+  r_haze0 = 80, r_haze1 = 200;
   r_haze_rgb = 0xCFEFFF;
-  if (plat_slow()) {
-    detail = 0.7f;
-    r_haze0 *= detail, r_haze1 *= detail;
-  }
   r_far = 34 * detail;
 }
 
@@ -246,26 +242,31 @@ static int keep_side(const V3 *v, const float *uv, int n, V3 *ov, float *ouv, in
 #define CLEAR 0.3f
 static bool walls;         /* the faces drawn are the city's (stretch) */
 static void face(const V3 *v, const float *uv, int n, int tex, uint16_t avg) {
-  float xa = v[0].x, xb = v[0].x, ya = v[0].y, za = v[0].z, zb = v[0].z;
+  float xa = v[0].x, xb = v[0].x, ya = v[0].y, yb = v[0].y, za = v[0].z, zb = v[0].z;
   for (int k = 1; k < n; k++) {
     xa = v[k].x < xa ? v[k].x : xa, xb = v[k].x > xb ? v[k].x : xb, ya = v[k].y < ya ? v[k].y : ya;
-    za = v[k].z < za ? v[k].z : za, zb = v[k].z > zb ? v[k].z : zb;
+    yb = v[k].y > yb ? v[k].y : yb, za = v[k].z < za ? v[k].z : za, zb = v[k].z > zb ? v[k].z : zb;
   }
-  if (!walls || zb - za > 0.02f || ya >= CLEAR || xb <= -TRACKS || xa >= TRACKS) {
-    r_poly_tex_avg(v, uv, n, tex, lit, 0, avg);
+  /* (the city's floors, below the camera: after what stands on them) */
+  int fl = walls && yb - ya < 0.02f && yb < cam.y ? P_LATE : 0;
+  /* (any other face of the city: nothing of it is drawn well below the ground over the tracks, where the ground hides it;
+   * just below it, the ground's pixels at the tracks' edges still let it show as it is) */
+  float clear = zb - za > 0.02f ? -0.5f : CLEAR;
+  if (!walls || ya >= clear || xb <= -TRACKS || xa >= TRACKS) {
+    r_poly_tex_avg(v, uv, n, tex, lit, fl, avg);
     return;
   }
   V3 a[12], b[12];
   float ua[24], ub[24];
   /* left of the tracks, right of them, and over them above CLEAR */
   int k = keep_side(v, uv, n, a, ua, 0, -TRACKS, -1);
-  if (k >= 3) r_poly_tex_avg(a, ua, k, tex, lit, 0, avg);
+  if (k >= 3) r_poly_tex_avg(a, ua, k, tex, lit, fl, avg);
   k = keep_side(v, uv, n, a, ua, 0, TRACKS, 1);
-  if (k >= 3) r_poly_tex_avg(a, ua, k, tex, lit, 0, avg);
+  if (k >= 3) r_poly_tex_avg(a, ua, k, tex, lit, fl, avg);
   k = keep_side(v, uv, n, a, ua, 0, -TRACKS, 1);
   if (k >= 3) k = keep_side(a, ua, k, b, ub, 0, TRACKS, -1);
-  if (k >= 3) k = keep_side(b, ub, k, a, ua, 1, CLEAR, 1);
-  if (k >= 3) r_poly_tex_avg(a, ua, k, tex, lit, 0, avg);
+  if (k >= 3) k = keep_side(b, ub, k, a, ua, 1, clear, 1);
+  if (k >= 3) r_poly_tex_avg(a, ua, k, tex, lit, fl, avg);
 }
 
 /* is a face of a baked model placed at z oz big enough on the screen to be seen? Its area over its distance squared,
@@ -335,6 +336,8 @@ static void bmodel_m(const BModel *m, float ox, float oy, float oz, bool mirror)
   for (int i = 0; i < m->n; c += m->f[i].n, i++) {
     const BFace *f = &m->f[i];
     if (f->n < 3 || !seen(at + i, oz)) continue;
+    /* (the medium street's wall under its edge, below the ground: never seen from the tracks, however high) */
+    if (m == &bm_med_01_l && i == 1) continue;
     V3 v[8];
     float uv[16];
     for (int k = 0; k < f->n; k++) {
@@ -342,7 +345,13 @@ static void bmodel_m(const BModel *m, float ox, float oy, float oz, bool mirror)
       v[k] = (V3){ox + e->x * sx, oy + e->y * 0.01f, oz + e->z * 0.01f};
       uv[2 * k] = e->u * su, uv[2 * k + 1] = e->v * sv;
     }
+#ifdef HOST
+    { extern int r_tag; int mi = 0; for (; mi < nm && ms[mi] != m; mi++) {} r_tag = mi * 64 + i; }
+#endif
     face(v, uv, f->n, m->tex, f->avg);
+#ifdef HOST
+    { extern int r_tag; r_tag = -1; }
+#endif
   }
 }
 static void bmodel(const BModel *m, float ox, float oy, float oz) { bmodel_m(m, ox, oy, oz, false); }
@@ -414,7 +423,7 @@ static void barrier(const Obstacle *o) {
 
 void scene_draw(float t) {
   /* (near things first: what they hide is then left out pixel by pixel, without being drawn) */
-  float zfar = cam.z + 150 * detail;
+  float zfar = cam.z + r_haze1;
   for (int i = 0; i < nobs; i++) {
     const Obstacle *o = &obs[i];
     if (o->z0 > zfar || o->z1 < cam.z) continue;

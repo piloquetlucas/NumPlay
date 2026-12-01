@@ -204,7 +204,9 @@ int main(int argc, char **argv) {
     if (shot || keep || f % draw_every == 0) {
       extern uint32_t r_stat[4], r_stat_rows;
       uint32_t before = r_stat[1] + r_stat[2] + r_stat[3] + r_stat[0] / 3 + r_stat_rows * 6;
+      { extern uint32_t r_stat_frame_rows, r_stat_frame_hrows, r_stat_frame_pix, r_stat_frame_hpix; r_stat_frame_rows = r_stat_frame_hrows = r_stat_frame_pix = r_stat_frame_hpix = 0; }
       app_draw();
+      { extern uint32_t r_stat_frame_rows, r_stat_frame_hrows, r_stat_frame_pix, r_stat_frame_hpix; if (getenv("FSTAT")) printf("F %d rows %u hidden %u pix %u hpix %u\n", f, r_stat_frame_rows, r_stat_frame_hrows, r_stat_frame_pix, r_stat_frame_hpix); }
       if ((int)perf_polys > max_polys) max_polys = (int)perf_polys;
       uint32_t cost = r_stat[1] + r_stat[2] + r_stat[3] + r_stat[0] / 3 + r_stat_rows * 6 - before;
       static uint32_t worst[5], worst_f[5];
@@ -239,6 +241,10 @@ int main(int argc, char **argv) {
       }
     }
   }
+  if (getenv("TAGSTAT")) {
+    extern uint32_t r_tag_tested[2048], r_tag_vis[2048], r_tag_writes[2048];
+    for (int i = 0; i < 2048; i++) if (r_tag_tested[i]) printf("T %d %d %u %u %u\n", i / 64, i % 64, r_tag_tested[i], r_tag_vis[i], r_tag_writes[i]);
+  }
   extern uint32_t r_stat[4], r_stat_tex[64];
   if (stats)
     for (int i = 0; i < 64; i++)
@@ -248,6 +254,7 @@ int main(int argc, char **argv) {
       }
   extern uint32_t r_stat_rows, r_stat_polys, r_stat_skips, r_stat_chunks, r_stat_written, r_stat_holes;
   if (stats) printf("holes %u chunks %u skipped %u written (clear) %u\n", r_stat_holes / (unsigned)(f / draw_every + 1), r_stat_chunks / (unsigned)(f / draw_every + 1), r_stat_skips / (unsigned)(f / draw_every + 1), r_stat_written / (unsigned)(f / draw_every + 1));
+  { extern uint32_t r_stat_wall, r_pre_hidden, r_pre_part, r_pre_cons; unsigned d = (unsigned)(f / draw_every + 1); if (stats) printf("writes a frame %u prescan hidden %u partial %u conservative-hidden %u\n", r_stat_wall / d, r_pre_hidden / d, r_pre_part / d, r_pre_cons / d); }
   if (stats) printf("rows a frame %u, polygon bands %u\n", r_stat_rows / (unsigned)(f / draw_every + 1), r_stat_polys / (unsigned)(f / draw_every + 1));
   if (stats) printf("pixels a frame: flat %u shaded %u textured %u perspective %u\n", r_stat[0] / (unsigned)(f / draw_every + 1),
                     r_stat[1] / (unsigned)(f / draw_every + 1), r_stat[2] / (unsigned)(f / draw_every + 1),
