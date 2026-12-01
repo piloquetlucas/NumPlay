@@ -116,7 +116,7 @@ static void scene(void *ctx) {
   gfx_fill(0, gfx_y0, SCREEN_W, gfx_y1 - gfx_y0, gfx_rgb(BG));
   if (gfx_y0 < HEADER_H) {
     gfx_fill(0, 0, SCREEN_W, HEADER_H, gfx_rgb(HEADER));
-    gfx_text_center(&np_font_body, SCREEN_W / 2, 15, "NumPlay", 0xFFFF, 256);
+    gfx_text_center(&np_font_body, SCREEN_W / 2, 15, "Play", 0xFFFF, 256);
     if (h->n > ROWS_SHOWN * COLS) { /* which rows are shown */
       char pos[8];
       int rows = (h->n + COLS - 1) / COLS, r = h->top + 1, i = 0;

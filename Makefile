@@ -137,7 +137,7 @@ $(foreach g,$(XL_NWA),$(eval MOD_$(g) = $$(word 1,$$(subst :, ,$$(APP_$(g))))))
 $(foreach g,$(filter-out $(XL_NWA),$(XL_GAMES)),$(eval MOD_$(g) = $(B)/games/$(g)/module.o))
 
 # ------------------------------------------------------------------ NumPlay.nwa
-NAME_NumPlay = "NumPlay"
+NAME_NumPlay = "Play"
 ICON_NumPlay = launcher/assets/icon.png
 .SECONDARY: $(B)/variant/NumPlay-name.o $(B)/variant/NumPlay-icon.o \
   $(foreach g,$(KIT_ALL),$(B)/arm/entry_$(g).o $(B)/arm/marks_$(g).o)

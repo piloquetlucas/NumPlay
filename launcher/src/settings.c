@@ -111,7 +111,7 @@ static void list_scene(void *ctx) {
       gfx_icon(&np_icon_heart, x + 1, y + 12, gfx_rgb(DANGER), 256);
       gfx_text(&np_font_body, x + 12, y + 20, T(" by Mason Chen"), 0xFFFF, 230);
       gfx_text_center(&np_font_small, 160, y + 36, "github.com/Mason363/NumPlay", 0xFFFF, 170);
-      gfx_text_center(&np_font_small, 160, y + 50, "NumPlay " NP_VERSION, 0xFFFF, 120);
+      gfx_text_center(&np_font_small, 160, y + 50, "Play " NP_VERSION, 0xFFFF, 120);
       continue;
     }
     bool on = i == l->sel;
@@ -135,7 +135,7 @@ static void list_scene(void *ctx) {
         if (on) pill(SCREEN_W - 76, y + 7, 58, T("Reset"), true, ACCENT);
         break;
       case ROW_DISGUISE:
-        row_text(y, T("Start as Matrices"), T("A math app first; NumPlay opens in secret"), 256);
+        row_text(y, T("Start as Matrices"), T("A math app first; Play opens in secret"), 256);
         toggle(y, l->cfg.disguise, 256);
         break;
       case ROW_HINT: {
@@ -146,7 +146,7 @@ static void list_scene(void *ctx) {
       }
       case ROW_SECRET: {
         int a = l->cfg.disguise ? 256 : 130;
-        row_text(y, T("Secret way in"), T("Opens NumPlay from Matrices"), a);
+        row_text(y, T("Secret way in"), T("Opens Play from Matrices"), a);
         const char *v = secret_names[l->cfg.secret];
         int w = gfx_text_width(&np_font_small, v);
         gfx_text_right(&np_font_small, SCREEN_W - 32, y + 21, v, 0xFFFF, a);
@@ -181,7 +181,7 @@ static const char *error_text(int e) {
     case NP_UNINSTALL_BATTERY:
       return T("The battery is too low to safely erase flash memory. Plug in your calculator, then try again.");
     default:
-      return T("Something went wrong while erasing. To be safe, reinstall NumPlay from my.numworks.com/apps.");
+      return T("Something went wrong while erasing. To be safe, reinstall Play from my.numworks.com/apps.");
   }
 }
 
@@ -283,7 +283,7 @@ static void dialog_scene(void *ctx) {
   strcat(body, T(" and all of its saved progress. You can't undo this."));
   int y = gfx_paragraph(&np_font_body, 160, 102, 280, 16, body, 0xFFFF, 240);
   gfx_paragraph(&np_font_small, 160, y + 4, 290, 13,
-                T("To play it again, reinstall NumPlay from my.numworks.com/apps. Your other games keep their progress."),
+                T("To play it again, reinstall Play from my.numworks.com/apps. Your other games keep their progress."),
                 0xFFFF, 170);
   ui_button(38, 198, 110, 28, T("Cancel"), d->choice == 0, 0x555D70, 256);
   hold_button(d, T("Uninstall"));
