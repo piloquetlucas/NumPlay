@@ -84,11 +84,10 @@ def main():
     dialog = t + 600
     t += 1000
     keys.append((t, t + 90, emu.KEYS["right"]))      # choose Uninstall
-    hold = t + 500
-    keys.append((hold, hold + 1800, emu.KEYS["ok"]))  # hold OK to confirm
-    t = hold + 1800 + 5000 + 400 * ((end - begin) // SECTOR)  # (a big game's sectors take a while to erase)
-    done = t - 200
-    keys.append((t, t + 90, emu.KEYS["ok"]))          # dismiss "was uninstalled"
+    confirm = t + 500
+    keys.append((confirm, confirm + 90, emu.KEYS["ok"]))  # confirm (Cancel is selected until Right)
+    t = confirm + 5000 + 400 * ((end - begin) // SECTOR)  # (a big game's sectors take a while to erase)
+    done = t - 200                                         # back on the list, "... removed" in its header
     t += 1000
     listing = t - 100
     keys.append((t, t + 90, emu.KEYS["back"]))        # back to the carousel
@@ -96,7 +95,7 @@ def main():
     home = t
     keys.append((t, t + 90, emu.KEYS["home"]))        # quit NumPlay
     c.keys = keys
-    shots = {dialog: "1_warning", hold + 900: "2_holding", done: "3_done", listing: "4_list", home: "5_home"}
+    shots = {dialog: "1_warning", confirm + 300: "2_erasing", done: "3_done", listing: "4_list", home: "5_home"}
     c.pending_shots = sorted((ms, os.path.join(a.out, name + ".png")) for ms, name in shots.items())
     if a.cut_power:
         original = c._intr

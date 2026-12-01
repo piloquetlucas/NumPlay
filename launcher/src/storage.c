@@ -57,37 +57,6 @@ bool np_reset_game(int game) {
   return ok;
 }
 
-#define CONFIG_NAME "numplay.set"
-#define CONFIG_MAGIC 0x4E /* 'N' */
-
-#if !NP_SIMULATOR
-extern const uint8_t np_defaults[4];  /* how this NumPlay starts: launcher/app_name.c, or the website */
-#endif
-
-void np_config_load(np_config_t *c) {
-  c->disguise = false;
-  c->secret = NP_SECRET_XNT;
-  c->hint = true;
-#if !NP_SIMULATOR
-  if (np_defaults[0] == 'D' && np_defaults[1] == 1) {
-    c->disguise = np_defaults[2] & 1;
-    c->hint = !(np_defaults[2] & 2);
-    if (np_defaults[3] < NP_SECRET_COUNT) c->secret = np_defaults[3];
-  }
-#endif
-  uint32_t len = 0;
-  const uint8_t *d = ef_read(CONFIG_NAME, &len);
-  if (!d || len != 4 || d[0] != CONFIG_MAGIC || d[1] != 1) return;
-  c->disguise = d[2] & 1;
-  c->hint = !(d[2] & 2); /* a flag for "no hint": older files keep the hint on */
-  if (d[3] < NP_SECRET_COUNT) c->secret = d[3];
-}
-
-bool np_config_save(const np_config_t *c) {
-  uint8_t d[4] = {CONFIG_MAGIC, 1, (uint8_t)(c->disguise | (c->hint ? 0 : 2)), c->secret};
-  return ef_write(CONFIG_NAME, d, sizeof d);
-}
-
 /* A game's save, for a game that uses NumPlay's file functions instead of its own (Block Blast). */
 const uint8_t *np_file_read(const char *name, uint32_t *len) { return ef_read(name, len); }
 bool np_file_write(const char *name, const void *data, uint32_t len) { return ef_write(name, data, len); }
@@ -164,7 +133,6 @@ static bool own_copy(int g) {
 /* Every save file NumPlay knows, each name once (a name ending with '*': every record there is that
  * starts with the rest, like NumBlocks' regions); false when i is past the end */
 static bool save_name(int i, char out[64]) {
-  if (i-- == 0) return strcpy(out, CONFIG_NAME), true;
   for (int g = 0; g < np_game_count; g++)
     for (const char *const *r = own_copy(g) ? NULL : np_games[g].records; r && *r; r++) {
       bool seen = false;

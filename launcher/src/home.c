@@ -68,6 +68,15 @@ static const np_game_icon_t *icon_of(int game) {
   return NULL;
 }
 
+bool np_draw_game_icon(int game, int x, int y, int size, int radius, int dim) {
+  const np_game_icon_t *icon = icon_of(game);
+  if (!icon) return false;
+  uint8_t px[NP_ICON * NP_ICON];
+  for (int j = 0; j < NP_ICON * NP_ICON; j++) px[j] = (uint8_t)(j & 1 ? icon->px[j >> 1] & 15 : icon->px[j >> 1] >> 4);
+  gfx_image(px, icon->pal, 16, NP_ICON, NP_ICON, x, y, size, size, radius, dim);
+  return true;
+}
+
 static void cell_box(const home_t *h, int k, int *x, int *y) {
   *x = (k % COLS) * CELL_W;
   *y = HEADER_H + (k / COLS - h->top) * CELL_H;
@@ -85,12 +94,7 @@ static void draw_cell(const home_t *h, int k) {
   }
   int tx = x + (CELL_W - TILE) / 2, ty = y + 5;
   bool missing = game >= 0 && np_game_ram_missing(game);
-  const np_game_icon_t *icon = icon_of(game);
-  if (icon) {
-    uint8_t px[NP_ICON * NP_ICON];
-    for (int j = 0; j < NP_ICON * NP_ICON; j++) px[j] = (uint8_t)(j & 1 ? icon->px[j >> 1] & 15 : icon->px[j >> 1] >> 4);
-    gfx_image(px, icon->pal, 16, NP_ICON, NP_ICON, tx, ty, TILE, TILE, 9, missing ? 160 : 0);
-  } else {
+  if (!np_draw_game_icon(game, tx, ty, TILE, 9, missing ? 160 : 0)) {
     gfx_rrect(tx, ty, TILE, TILE, 9, gfx_rgb(missing ? 0xB0B0B0 : tile_color(game)), 256);
     if (game < 0) {
       gfx_icon(&np_icon_gear, tx + (TILE - np_icon_gear.w) / 2, ty + (TILE - np_icon_gear.h) / 2, 0xFFFF, 256);

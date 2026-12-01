@@ -9,8 +9,8 @@ numplay_saves.py. In the ARM emulator:
    copy, a valid Python script;
 2. "update" (every file but the scripts deleted): the saves come back, byte
    for byte, and the other scripts are untouched;
-3. Reset asks for OK to be held: a short press resets nothing;
-4. holding OK resets the game, and the copy follows: after another update,
+3. Reset asks first, with Cancel selected: OK alone resets nothing;
+4. Right then OK resets the game, and the copy follows: after another update,
    the game starts over while the others keep their progress.
 
 Usage: test_progress.py build/compiled/NumPlay.nwa [--out DIR]
@@ -144,8 +144,8 @@ def main():
              if g.get("default", True)]
     rnd = random.Random(7)
     script = ("pi.py", b"\x01print(3.14159)\n\x00")
-    # a save for every file the games write (binary, zeros included), and NumPlay's settings
-    saves = {"numplay.set": bytes([ord("N"), 1, 0, 0])}
+    # a save for every file the games write (binary, zeros included)
+    saves = {}
     for g in games:
         for r in g["records"]:
             # a name ending with "*" stands for records starting with the rest (NumBlocks' regions: "nb1r-1_2.nbe")
@@ -179,23 +179,22 @@ def main():
         if recs.get(script[0]) != script[1]:
             problems.append("the other script changed")
 
-        # to the settings card, open it, Reset on the first game's row, then the red button
+        # to the settings card, open it, Reset on the first game's row (Cancel is selected)
         n = len(games)
-        lead = [(1200 + 300 * i, "right") for i in range(n)] + [(1500 + 300 * n, "ok"), (2600 + 300 * n, "ok"),
-                                                                (3400 + 300 * n, "right")]
+        lead = [(1200 + 300 * i, "right") for i in range(n)] + [(1500 + 300 * n, "ok"), (2600 + 300 * n, "ok")]
         t = 3900 + 300 * n
-        # 3. a short press only shows "Hold OK": nothing is reset
+        # 3. OK on Cancel: nothing is reset
         keys = presses(*lead, (t, "ok"), (t + 700, "back"), (t + 1500, "back"))
         recs, p = run(a.nwa, st, keys, t + 2500, a.out, "3_short")
         problems += p
         if any(recs.get(f) != saves[f] for f in reset_files):
-            problems.append("a short press of OK reset the game")
-        # 4. held, it resets; the copy follows, so an update doesn't bring it back
-        keys = presses(*lead, (t, "ok", 1900), (t + 2600, "ok"), (t + 3300, "back"))
-        recs, p = run(a.nwa, st, keys, t + 4300, a.out, "4_hold")
+            problems.append("OK on Cancel reset the game")
+        # 4. Right, then OK: it resets; the copy follows, so an update doesn't bring it back
+        keys = presses(*lead, (t - 500, "right"), (t, "ok"), (t + 1500, "back"))
+        recs, p = run(a.nwa, st, keys, t + 2500, a.out, "4_reset")
         problems += p
         if any(f in recs for f in reset_files):
-            problems.append(f"holding OK did not reset {first['title']}")
+            problems.append(f"Right then OK did not reset {first['title']}")
         kept = {k: v for k, v in saves.items() if k not in reset_files}
         problems += check_copy(recs, kept)
         update()
