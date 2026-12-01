@@ -568,5 +568,26 @@
       "nspire",
       "casio-cg"
     ]
+  },
+  {
+    "id": "blockblast",
+    "rank": 22,
+    "title": "Block Blast",
+    "tagline": "Fit the blocks, clear the lines",
+    "credit": "Inspired by Block Blast!, not affiliated with Hungry Studio",
+    "top": "0x315190",
+    "bottom": "0x0E1B3B",
+    "accent": "0xFFCE54",
+    "records": [
+      "blockblast.sav"
+    ],
+    "shots": [
+      "docs/shot.png"
+    ],
+    "app": "BlockBlast.nwa",
+    "repo": "https://github.com/Mason363/NumPlay/tree/main/games/blockblast",
+    "reset": [
+      "blockblast.sav"
+    ]
   }
 ]

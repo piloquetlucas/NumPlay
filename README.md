@@ -1,6 +1,6 @@
 # NumPlay (édition légère)
 
-Une seule app NumWorks avec 21 jeux, qui s'installe en moins de 1900 Ko, ne consomme rien
+Une seule app NumWorks avec 22 jeux, qui s'installe en moins de 1900 Ko, ne consomme rien
 tant qu'on est dans le menu et limite chaque jeu à ce dont il a besoin pour rester fluide.
 
 Fork allégé de [Mason363/NumPlay](https://github.com/Mason363/NumPlay).
@@ -9,7 +9,7 @@ Fork allégé de [Mason363/NumPlay](https://github.com/Mason363/NumPlay).
 
 NumDash · Crossy Road · NumBlocks · NumDrive · Suika Game · Chrome Dino · Chess · Flappy Bird ·
 Tower Blocks · Core Ball · Pac-Man · Snake · 2048 · Block Breaker · Angry Birds · Subway Surfers ·
-Stickman Hook · Hill Climb Racing · PolyTrack · Dune · Among Us
+Stickman Hook · Hill Climb Racing · PolyTrack · Dune · Among Us · Block Blast
 
 Les crédits de chaque jeu et de ce qu'il emprunte sont dans `games/<jeu>/README.md` ; les jeux
 inspirés d'un autre ne sont pas affiliés à ses auteurs.

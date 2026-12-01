@@ -1,4 +1,4 @@
-# NumPlay (light edition): one launcher app with 21 games, for the NumWorks.
+# NumPlay (light edition): one launcher app with 22 games, for the NumWorks.
 #
 #   make            build/data/NumPlay.nwa
 #   make check      link NumPlay like the calculator does: its size (<= SIZE_LIMIT) and every game's RAM
@@ -15,7 +15,7 @@ ARM_OBJCOPY = arm-none-eabi-objcopy
 PY ?= python3
 B = build/data
 # Conventional games honor a configurable output directory; special layouts are kept local.
-GAMES_REDIRECT = amongus angrybirds breakout chess coreball dinorun dune flappybird g2048 hillclimb numblocks pacman polytrack snake stickmanhook subway suika towerblock
+GAMES_REDIRECT = amongus angrybirds blockblast breakout chess coreball dinorun dune flappybird g2048 hillclimb numblocks pacman polytrack snake stickmanhook subway suika towerblock
 GAMES_OUT = dinorun
 GAME_REDIRECT_ARG = $(if $(filter $(1),$(GAMES_OUT)),OUT=../../$(B)/games/$(1),BUILD_DIR=../../$(B)/games/$(1))
 # the RAM the oldest calculator software that runs apps gives them (23.2), and custom builds of 25.2
