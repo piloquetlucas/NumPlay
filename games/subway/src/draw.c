@@ -204,7 +204,8 @@ int d_text(const Font *f, int x, int baseline, const char *s, uint16_t c, int a)
 
 /* a letter grown by t (1 or 2) pixels all round and one more below: its outline and shadow. A pixel takes the most
  * coverage of the letter's within that reach (a disc of radius t, and the same one pixel lower): the letter's rows
- * widened first (by 1 and by 2 pixels, wide[0] and wide[1]), then the rows within reach of each row of the band */
+ * widened first (by 1 and by 2 pixels), then the rows within reach of each row of the band. A row is three masks, a bit
+ * a pixel: coverage 1 or more, 2 or more, 3 (the most of coverages is then the masks' or) */
 #define GROWN_W 32   /* (the widest letter grown: font_big's are 26 pixels at most) */
 HOT static void glyph_grown(const uint8_t *data, const Glyph *g, int t, int x, int baseline, uint16_t c) {
   int gw = g->w + 2 * t, gh = g->h + 2 * t + 1, top = baseline + g->y - t, left = x + g->x - t;
@@ -213,38 +214,41 @@ HOT static void glyph_grown(const uint8_t *data, const Glyph *g, int t, int x, i
   /* the letter's rows the band's rows reach: sj from s0 (grown row j sees letter rows j - 2t - 1 to j) */
   int s0 = imax(j0 - 2 * t - 1, 0), s1 = imin(j1, g->h);
   if (s0 >= s1) return;
-  uint8_t wide[2][BAND_H + 5][GROWN_W];
+  uint32_t wide[2][BAND_H + 5][3];
   const uint8_t *d = data + g->offset;
   for (int sj = s0; sj < s1; sj++) {
-    uint8_t *w1 = wide[0][sj - s0], *w2 = wide[1][sj - s0];
-    for (int i = 0; i < gw; i++) w1[i] = w2[i] = 0;
+    uint32_t m[3] = {0, 0, 0};
     for (int si = 0, k = sj * g->w; si < g->w; si++, k++) {
       int v = d[k >> 2] >> ((k & 3) * 2) & 3;
       if (!v) continue;
-      int i = si + t;   /* (its place in the grown letter) */
-      for (int di = -1; di <= 1; di++)
-        if (w1[i + di] < v) w1[i + di] = (uint8_t)v;
-      if (t > 1)
-        for (int di = -2; di <= 2; di++)
-          if (w2[i + di] < v) w2[i + di] = (uint8_t)v;
+      uint32_t b = 1u << (si + t);   /* (its place in the grown letter) */
+      m[0] |= b;
+      if (v > 1) m[1] |= b;
+      if (v > 2) m[2] |= b;
+    }
+    for (int l = 0; l < 3; l++) {
+      uint32_t w1 = m[l] | m[l] << 1 | m[l] >> 1;
+      wide[0][sj - s0][l] = w1, wide[1][sj - s0][l] = w1 | m[l] << 2 | m[l] >> 2;
     }
   }
   /* (each letter row's reach down the grown rows: dy = j - t - sj from -t to t + 1, the widest rows in the middle) */
+  uint32_t keep = (i1 >= 32 ? ~0u : (1u << i1) - 1) & ~((1u << i0) - 1);
   for (int j = j0; j < j1; j++) {
-    uint16_t *p = row(top + j) + left;
-    uint8_t m[GROWN_W];
-    for (int i = i0; i < i1; i++) m[i] = 0;
+    uint32_t m[3] = {0, 0, 0};
     for (int dy = -t; dy <= t + 1; dy++) {
       int sj = j - t - dy;
       if (sj < s0 || sj >= s1) continue;
-      const uint8_t *w = wide[t > 1 && dy > -t && dy < t + 1 ? 1 : 0][sj - s0];
-      for (int i = i0; i < i1; i++)
-        if (m[i] < w[i]) m[i] = w[i];
+      const uint32_t *w = wide[t > 1 && dy > -t && dy < t + 1 ? 1 : 0][sj - s0];
+      m[0] |= w[0], m[1] |= w[1], m[2] |= w[2];
     }
-    for (int i = i0; i < i1; i++) {
-      int v = m[i];
-      if (!v) continue;
-      int a = v * 11 - (v >> 1);   /* 0..3 to 0, 11, 21, 32 */
+    uint32_t b = m[0] & keep;
+    if (!b) continue;
+    uint16_t *p = row(top + j) + left;
+    while (b) {
+      int i = __builtin_ctz(b);
+      b &= b - 1;
+      int v = 1 + (int)(m[1] >> i & 1) + (int)(m[2] >> i & 1);
+      int a = v * 11 - (v >> 1);   /* 1..3 to 11, 21, 32 */
       p[i] = a >= 32 ? c : r_mix565(p[i], c, a);
     }
   }
