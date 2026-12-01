@@ -2,9 +2,9 @@
   {
     "id": "numdash",
     "rank": 1,
-    "title": "NumDash",
+    "title": "Geometry Dash",
     "tagline": "Jump to the beat",
-    "credit": null,
+    "credit": "Inspired by Geometry Dash, not affiliated with RobTop Games",
     "top": "0x3D6BFF",
     "bottom": "0x14124F",
     "accent": "0x35C759",
@@ -55,7 +55,7 @@
   {
     "id": "numblocks",
     "rank": 3,
-    "title": "NumBlocks",
+    "title": "Minecraft",
     "tagline": "Mine, craft, survive",
     "credit": "Inspired by Minecraft, not affiliated with Mojang",
     "top": "0x5D9C3A",
@@ -117,9 +117,9 @@
   {
     "id": "numdrive",
     "rank": 4,
-    "title": "NumDrive",
+    "title": "Drive Mad",
     "tagline": "Drive, flip, finish",
-    "credit": null,
+    "credit": "Inspired by Drive Mad, not affiliated with its makers",
     "top": "0x35A8F0",
     "bottom": "0x123A63",
     "accent": "0xFFB020",
