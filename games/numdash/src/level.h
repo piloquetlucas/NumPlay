@@ -83,6 +83,11 @@ typedef struct {
   uint8_t bg, ground;             /* GD background and ground styles */
   uint8_t lflags;                 /* LF_* (GD's level compatibility flags) */
   uint32_t end_dist;              /* turned levels: the distance travelled to the end (0: use x) */
+  /* NumPlay's levels: trig, gsets, scales, touch, spawn_first, spawn_list and anchors are NULL here and
+   * packed in one DEFLATE stream (zlen bytes), unpacked into level_ext_buf when the level loads (zsize bytes:
+   * trig first, then the others at zoff[0..5]) */
+  const uint8_t *z;
+  uint16_t zlen, zsize, zoff[6];
 #if ND_EXTRA_LEVELS
   const char *const *texts;       /* text objects' strings (their style arg) */
   uint16_t ntexts;
@@ -177,6 +182,8 @@ void level_stream(const Level *L, float x0, float x1);
 void level_stream_y(const Level *L, float x0, float x1, float y0, float y1);
 
 int inflate_raw(uint8_t *out, size_t cap, const uint8_t *in, size_t len);
+extern uint32_t level_ext_buf[];   /* (leveldata.c: as big as the levels' packed tables need) */
+extern const unsigned level_ext_cap;
 bool level_load_builtin(Level *L, unsigned index);
 /* Custom levels: objs stays owned by the caller and is re-read on changes. */
 void level_load_flat(Level *L, const LObj *objs, unsigned count);

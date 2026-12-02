@@ -1,4 +1,7 @@
 #pragma GCC optimize ("O2")  /* (drawn every frame: fast, while the rest of the game is built small) */
+/* (what only menus, the editor or a few objects draw, or runs once a frame: built small, like the rest of the
+ * game; the profile of a level (emu) puts them under a percent of the frame) */
+#define COLD __attribute__((optimize("Os")))
 #include "gfx.h"
 #include <math.h>
 #include <string.h>
@@ -61,7 +64,7 @@ color_t c_scale(color_t a, unsigned t) {
   if (t >= 256) return a;
   return rgb(c_r(a) * t >> 8, c_g(a) * t >> 8, c_b(a) * t >> 8);
 }
-color_t c_hsv_lighten(color_t c, int sat_delta, int val_delta) {
+COLD color_t c_hsv_lighten(color_t c, int sat_delta, int val_delta) {
   float r = c_r(c) / 255.f, g = c_g(c) / 255.f, b = c_b(c) / 255.f;
   float mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
   float d = mx - mn, h = 0, s = mx > 0 ? d / mx : 0, v = mx;
@@ -88,7 +91,7 @@ void gfx_fill(int x, int y, int w, int h, color_t c) {
   if (!clip_rect(&x, &y, &w, &h)) return;
   for (int j = y; j < y + h; j++) fill_span(pix(x, j), w, c);
 }
-void gfx_blend(int x, int y, int w, int h, color_t c, unsigned alpha) {
+COLD void gfx_blend(int x, int y, int w, int h, color_t c, unsigned alpha) {
   unsigned a = a32_of(alpha);
   if (!a) return;
   if (a >= 32) { gfx_fill(x, y, w, h, c); return; }
@@ -106,7 +109,7 @@ void gfx_add(int x, int y, int w, int h, color_t c, unsigned alpha) {
     for (int i = 0; i < w; i++) p[i] = px_add(p[i], c, a);
   }
 }
-void gfx_vgrad(int x, int y, int w, int h, color_t top, color_t bottom) {
+COLD void gfx_vgrad(int x, int y, int w, int h, color_t top, color_t bottom) {
   int x0 = x, y0 = y, w0 = w, h0 = h;
   if (h0 <= 0 || !clip_rect(&x, &y, &w, &h)) return;
   for (int j = y; j < y + h; j++) {
@@ -115,7 +118,7 @@ void gfx_vgrad(int x, int y, int w, int h, color_t top, color_t bottom) {
   }
   (void)x0; (void)w0;
 }
-void gfx_vgrad_alpha(int x, int y, int w, int h, color_t c, unsigned at, unsigned ab, int mode) {
+COLD void gfx_vgrad_alpha(int x, int y, int w, int h, color_t c, unsigned at, unsigned ab, int mode) {
   int y0 = y, h0 = h;
   if (h0 <= 0 || !clip_rect(&x, &y, &w, &h)) return;
   for (int j = y; j < y + h; j++) {
@@ -297,7 +300,7 @@ void gfx_rectf(float x0, float y0, float x1, float y1, color_t c, unsigned alpha
   }
 }
 
-void gfx_triangle(int x0, int y0, int x1, int y1, int x2, int y2, color_t c, unsigned alpha) {
+COLD void gfx_triangle(int x0, int y0, int x1, int y1, int x2, int y2, color_t c, unsigned alpha) {
   float X[3] = {(float)x0, (float)x1, (float)x2}, Y[3] = {(float)y0, (float)y1, (float)y2};
   float area = (X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0]);
   if (area == 0) return;
@@ -666,7 +669,7 @@ static const Sprite *x_glyph(const Font *f, int acc, const Sprite *b, uint32_t c
 #endif
 
 #if ND_EXTRA_LEVELS
-void gfx_text_ex(int font, float cx, float cy, const char *s, int scale256, int ang16, color_t c, unsigned alpha) {
+COLD void gfx_text_ex(int font, float cx, float cy, const char *s, int scale256, int ang16, color_t c, unsigned alpha) {
   const Font *f = &fonts[font];
   int w = 0;
   for (const char *q = s; *q; q++) {
@@ -689,7 +692,7 @@ void gfx_text_ex(int font, float cx, float cy, const char *s, int scale256, int 
   }
 }
 
-void gfx_hscale_rows(float s, color_t fill) {
+COLD void gfx_hscale_rows(float s, color_t fill) {
   uint16_t row[GFX_W];
   int32_t step = (int32_t)(65536 / s), x0 = (int32_t)(GFX_W / 2 * 65536) - step * (GFX_W / 2) + step / 2;
   for (int y = gfx_y0; y < gfx_y1; y++) {
@@ -704,7 +707,7 @@ void gfx_hscale_rows(float s, color_t fill) {
 }
 #endif
 
-int gfx_text_width(int font, const char *s) {
+COLD int gfx_text_width(int font, const char *s) {
   const Font *f = &fonts[font];
   int w = 0;
 #if NP_TEXT_EXTRA
@@ -878,7 +881,7 @@ void gfx_text_center(int font, int cx, int baseline, const char *s, color_t top,
 void gfx_text_right(int font, int rx, int baseline, const char *s, color_t top, color_t bottom, unsigned alpha) {
   gfx_text(font, rx - gfx_text_width(font, s), baseline, s, top, bottom, alpha);
 }
-int gfx_format_uint(char *buf, unsigned long v) {
+COLD int gfx_format_uint(char *buf, unsigned long v) {
   char tmp[12];
   int n = 0, len = 0;
   do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v && n < 11);
@@ -886,7 +889,7 @@ int gfx_format_uint(char *buf, unsigned long v) {
   buf[len] = 0;
   return len;
 }
-void gfx_number(int font, int x, int baseline, long v, color_t c) {
+COLD void gfx_number(int font, int x, int baseline, long v, color_t c) {
   char buf[16];
   if (v < 0) { buf[0] = '-'; gfx_format_uint(buf + 1, (unsigned long)(-v)); }
   else gfx_format_uint(buf, (unsigned long)v);
@@ -903,7 +906,7 @@ static int tl_w, tl_h, tl_font, tl_ox, tl_oy;   /* origin: layer pixel of the an
 static int tl_line_top[4], tl_line_cap[4], tl_lines;
 static color_t tl_top[4], tl_bot[4];
 static bool tl_custom[4];
-void gfx_layer_line_color(int line, color_t top, color_t bottom) {
+COLD void gfx_layer_line_color(int line, color_t top, color_t bottom) {
   if (line < 0 || line >= 4) return;
   tl_top[line] = top;
   tl_bot[line] = bottom;
@@ -911,7 +914,7 @@ void gfx_layer_line_color(int line, color_t top, color_t bottom) {
 }
 
 /* A glyph into the layer, its pen at (pen, base) */
-static void layer_glyph(const Sprite *sp, int r, int pen, int base) {
+COLD static void layer_glyph(const Sprite *sp, int r, int pen, int base) {
   int bw = sp->w + 2 * r, bh = sp->h + 2 * r;
   if (bw > GB_W || bh > GB_H) return;
   glyph_rows(sp, r, bw, bh, 0, bh);
@@ -931,7 +934,7 @@ static void layer_glyph(const Sprite *sp, int r, int pen, int base) {
   }
 }
 
-void gfx_layer_build(int font, const char *s) {
+COLD void gfx_layer_build(int font, const char *s) {
   const Font *f = &fonts[font];
   int r = f->outline, line_h = f->cap + f->cap / 2 + 2 * r + 2;
   int lines = 1, maxw = 0;

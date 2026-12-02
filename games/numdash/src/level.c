@@ -250,6 +250,23 @@ LObj *level_big_scratch(unsigned *cap) {
 
 /* ------------------------------------------------------------ loading */
 
+/* The level's tables, with those packed in flash (LevelExt.z) unpacked into level_ext_buf. */
+static LevelExt ext_ram;
+static const LevelExt *ext_unpack(const LevelExt *e) {
+  if (!e || !e->z) return e;
+  uint8_t *b = (uint8_t *)level_ext_buf;
+  if (inflate_raw(b, level_ext_cap, e->z, e->zlen) != e->zsize) return NULL;
+  ext_ram = *e;
+  ext_ram.trig = b;
+  ext_ram.gsets = (const uint16_t *)(void *)(b + e->zoff[0]);
+  ext_ram.scales = (const int32_t (*)[2])(void *)(b + e->zoff[1]);
+  ext_ram.touch = (const uint16_t *)(void *)(b + e->zoff[2]);
+  ext_ram.spawn_first = (const uint16_t *)(void *)(b + e->zoff[3]);
+  ext_ram.spawn_list = (const uint16_t *)(void *)(b + e->zoff[4]);
+  ext_ram.anchors = (const int16_t (*)[2])(void *)(b + e->zoff[5]);
+  return &ext_ram;
+}
+
 bool level_load_builtin(Level *L, unsigned index) {
   if (index >= LEVEL_COUNT) return false;
   const LevelDef *d = &level_defs[index];
@@ -260,7 +277,8 @@ bool level_load_builtin(Level *L, unsigned index) {
   L->count = d->count;
   L->events = d->events;
   L->event_count = d->event_count;
-  L->ext = d->ext;
+  L->ext = ext_unpack(d->ext);
+  if (d->ext && !L->ext) return false;
   L->end_x = d->end_x;
   L->wall_x = d->wall_x;
   memcpy(L->colors[CH_BG], d->bg, 3);

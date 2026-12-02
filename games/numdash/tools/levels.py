@@ -1165,6 +1165,7 @@ def main():
     total_z = 0
     max_window = [0, 0]     # NumPlay's levels, all of them
     all_chunks = [0, 0]
+    ext_ram = [4]           # the most RAM a level's packed tables unpack into (LevelExt.z, level.c)
     for i, (fname, title, diff, stars, bpm, source) in enumerate(LEVELS):
         if i == BASE:
             out.append('#if ND_EXTRA_LEVELS')
@@ -1250,25 +1251,51 @@ def main():
                 cz = (1023 if main < 0 else main) | (1023 if detail < 0 else detail) << 10 | zl << 20 | fl << 24
                 out.append('  {%du,%d,%d},' % (cz, gs, arg))
             out.append('};')
-            out.append('static const uint16_t level%d_gsets[%d] = {%s};' % (i, len(L2.gset_data), ','.join(map(str, L2.gset_data))))
             sc = sorted(L2.scales.items(), key=lambda kv: kv[1])
             assert len(sc) <= 2048, 'too many scales'
-            out.append('static const int32_t level%d_scales[%d][2] = {%s};' % (i, len(sc), ','.join('{%d,%d}' % k for k, _ in sc)))
-            out += c_bytes('level%d_trig' % i, trig)
-            out.append('static const uint16_t level%d_touch[%d] = {%s};' % (i, max(1, len(touch)), ','.join(map(str, touch)) or '0'))
             out.append('static const uint32_t level%d_chan_off[%d] = {%s};' % (i, NCHANNELS, ','.join('%du' % v for v in tinfo['chan_off'])))
             out.append('static const uint8_t level%d_chan_frame[%d] = {%s};' % (i, NCHANNELS, ','.join(map(str, tinfo['chan_frame']))))
-            out.append('static const uint16_t level%d_spawn_first[%d] = {%s};' % (i, len(tinfo['spawn_first']), ','.join(map(str, tinfo['spawn_first']))))
             sl = tinfo['spawn_list'] or [0]
             assert max(sl) < 65536
-            out.append('static const uint16_t level%d_spawn_list[%d] = {%s};' % (i, len(sl), ','.join(map(str, sl))))
             an = tinfo['anchors'] or [(0, 0)]
-            out.append('static const int16_t level%d_anchors[%d][2] = {%s};' % (i, len(an), ','.join('{%d,%d}' % a for a in an)))
-            ext2 = ('&(const LevelExt){level%d_chans,level%d_styles,level%d_gsets,level%d_scales,level%d_trig,level%d_touch,'
-                    'level%d_chan_off,level%d_chan_frame,level%d_spawn_first,level%d_spawn_list,level%d_anchors,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%du') % (
-                i, i, i, i, i, i, i, i, i, i, i, len(rows_ch), L2.ndyn, len(st), len(L2.groups), len(sc), len(trig), len(touch),
+            tc = touch or [0]
+            if i < BASE:
+                # NumPlay's levels: the triggers, group sets, scales and group tables in one DEFLATE stream
+                # (LevelExt.z), unpacked into RAM when the level loads (level.c: level_ext_buf)
+                parts = [bytes(trig), struct.pack('<%dH' % len(L2.gset_data), *L2.gset_data),
+                         b''.join(struct.pack('<ii', *k) for k, _ in sc), struct.pack('<%dH' % len(tc), *tc),
+                         struct.pack('<%dH' % len(tinfo['spawn_first']), *tinfo['spawn_first']),
+                         struct.pack('<%dH' % len(sl), *sl), b''.join(struct.pack('<hh', *a) for a in an)]
+                packed, offs = bytearray(), []
+                for p in parts:
+                    packed += bytes(-len(packed) % 4)
+                    offs.append(len(packed))
+                    packed += p
+                z = deflate(bytes(packed))
+                assert zlib.decompress(z, -15) == packed and len(z) < 65536 and len(packed) < 65536
+                ext_ram[0] = max(ext_ram[0], len(packed))
+                out += c_bytes('level%d_extz' % i, z)
+                ext2 = ('&(const LevelExt){level%d_chans,level%d_styles,NULL,NULL,NULL,NULL,level%d_chan_off,level%d_chan_frame,'
+                        'NULL,NULL,NULL') % (i, i, i, i)
+                zfields = ',level%d_extz,%d,%d,{%s}' % (i, len(z), len(packed), ','.join(map(str, offs[1:])))
+                total_z += len(z) - len(packed)
+            else:
+                out += c_bytes('level%d_trig' % i, trig)
+                out.append('static const uint16_t level%d_touch[%d] = {%s};' % (i, len(tc), ','.join(map(str, tc))))
+                out.append('static const uint16_t level%d_spawn_first[%d] = {%s};' % (i, len(tinfo['spawn_first']), ','.join(map(str, tinfo['spawn_first']))))
+                out.append('static const uint16_t level%d_spawn_list[%d] = {%s};' % (i, len(sl), ','.join(map(str, sl))))
+                out.append('static const int16_t level%d_anchors[%d][2] = {%s};' % (i, len(an), ','.join('{%d,%d}' % a for a in an)))
+                out.append('static const uint16_t level%d_gsets[%d] = {%s};' % (i, len(L2.gset_data), ','.join(map(str, L2.gset_data))))
+                out.append('static const int32_t level%d_scales[%d][2] = {%s};' % (i, len(sc), ','.join('{%d,%d}' % k for k, _ in sc)))
+                ext2 = ('&(const LevelExt){level%d_chans,level%d_styles,level%d_gsets,level%d_scales,level%d_trig,level%d_touch,'
+                        'level%d_chan_off,level%d_chan_frame,level%d_spawn_first,level%d_spawn_list,level%d_anchors') % (
+                    i, i, i, i, i, i, i, i, i, i, i)
+                zfields = ',NULL,0,0,{0}'
+            ext2 += ',%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%du' % (
+                len(rows_ch), L2.ndyn, len(st), len(L2.groups), len(sc), len(trig), len(touch),
                 int(header.get('kA6', 0) or 0), int(header.get('kA7', 0) or 0), (1 if str(hdr_raw.get('kA39', '0')) == '1' else 0) | (4 if i >= BASE else 0),
                 END_DIST.get(title, 0))
+            ext2 += zfields
             if L2.texts:
                 out.append('static const char *const level%d_texts[%d] = {%s};' % (i, len(L2.texts), ','.join(
                     '"%s"' % t.replace('\\', '\\\\').replace('"', '\\"') for t in L2.texts)))
@@ -1307,6 +1334,9 @@ def main():
     if len(LEVELS) > BASE:
         out.append('#endif')
         table.append('#endif')
+    out.append('/* where the level being played has its packed tables (LevelExt.z) unpacked */')
+    out.append('uint32_t level_ext_buf[%d];' % ((ext_ram[0] + 3) // 4))
+    out.append('const unsigned level_ext_cap = sizeof(level_ext_buf);')
     out.append('const LevelDef level_defs[LEVEL_COUNT] = {')
     out += table
     out.append('};')

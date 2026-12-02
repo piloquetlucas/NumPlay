@@ -1,4 +1,6 @@
-#pragma GCC optimize ("O2")  /* (drawn every frame: fast, while the rest of the game is built small) */
+/* Built small like the rest of the game: what fills every pixel of a frame (the background, the ground) is
+ * built fast (HOT); the objects are drawn by gfx.c, whose sprites and fills are fast. */
+#define HOT __attribute__((optimize("O2")))
 #include "scene.h"
 #include "fx.h"
 #include <math.h>
@@ -10,7 +12,7 @@
 
 /* ------------------------------------------------------------ background */
 
-void scene_background(color_t bg, float bg_x, float cam_y) {
+HOT void scene_background(color_t bg, float bg_x, float cam_y) {
   const float tex = 0.9f, tile = 512 * tex;
   float off = fmodf(bg_x * 0.1f, tile);
   if (off < 0) off += tile;
@@ -65,7 +67,7 @@ void scene_background(color_t bg, float bg_x, float cam_y) {
 static const uint8_t line_profile[23] = {3, 44, 87, 128, 170, 195, 204, 214, 223, 232, 241, 250, 243, 233, 224, 215, 206, 197, 176, 135, 92, 51, 9};
 
 /* Ground band whose top edge (or bottom edge for a ceiling) is at top_y. */
-void scene_ground(color_t g1, color_t line, float ground_x, int top_y, bool ceiling, bool shadows) {
+HOT void scene_ground(color_t g1, color_t line, float ground_x, int top_y, bool ceiling, bool shadows) {
   const float tile = 128 * PX;
   float off = fmodf(ground_x * PX, tile);
   if (off < 0) off += tile;
