@@ -1,7 +1,6 @@
 #include <eadk.h>
 #include <string.h>
-#include "../../common/epsilon_app.h"
-#include "../../common/epsilon_files.h"
+#include "../../common/np_files.h"
 #include "../../common/jump.h"
 #include "../../common/np_text.h"
 #include "chess.h"
@@ -149,9 +148,10 @@ static const C PCOL[2][3] = {
   {RGB(0xF9, 0xF9, 0xF7), RGB(0x3A, 0x3A, 0x3A), RGB(0x3A, 0x3A, 0x3A)},
   {RGB(0x52, 0x4F, 0x4D), RGB(0x16, 0x15, 0x14), RGB(0xA8, 0xA5, 0xA2)},
 };
-/* class -> (color a, color b, weight of b) with colors: 0 bg, 1 body, 2 ink, 3 detail */
-static const uint8_t SHADE[8][3] = {{0, 0, 0}, {1, 1, 0}, {2, 2, 0}, {0, 2, 19},
-                                    {0, 2, 10}, {3, 3, 0}, {1, 2, 16}, {1, 3, 16}};
+/* class -> (color a, color b, weight of b) with colors: 0 bg, 1 body, 2 ink, 3 detail (tools/pieces.py) */
+static const uint8_t SHADE[16][3] = {{0, 0, 0},  {1, 1, 0},  {2, 2, 0},  {3, 3, 0},  {0, 2, 5},  {0, 2, 9},
+                                     {0, 2, 14}, {0, 2, 18}, {0, 2, 23}, {0, 2, 27}, {1, 2, 8},  {1, 2, 16},
+                                     {1, 2, 24}, {1, 3, 8},  {1, 3, 16}, {1, 3, 24}};
 
 static int spx(int t, int x, int y) {
   const uint8_t *m = &SPR[t - 1].x;
@@ -161,8 +161,8 @@ static int spx(int t, int x, int y) {
   if (m[2] & 0x80 && x > 14) x = 29 - x;
   x -= m[0];
   if ((unsigned)x >= (unsigned)w) return 0;
-  unsigned i = (SPR[t - 1].off + y * w + x) * 3;
-  return ((SPRD[i >> 3] | SPRD[(i >> 3) + 1] << 8) >> (i & 7)) & 7;
+  unsigned i = SPR[t - 1].off + y * w + x;
+  return SPRD[i >> 1] >> (i & 1) * 4 & 15;
 }
 
 static C shade(int pc, int x, int y, C bg) {

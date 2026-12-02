@@ -147,7 +147,7 @@ If you're building from source, `make run` builds and installs in one step.
 | | |
 |---|---|
 | Installed size | about 20 KB (20,074 bytes of code and data) |
-| Piece set | 658 bytes: 3-bit anti-aliased sprites, and symmetric pieces store only half |
+| Piece set | 885 bytes: 4-bit anti-aliased sprites (16 shades of edge and detail), and symmetric pieces store only half |
 | Puzzle data | none: every puzzle is generated live |
 | RAM | about 52 KB, all static, no heap |
 

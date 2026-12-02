@@ -6,7 +6,7 @@ CC = arm-none-eabi-gcc
 NWLINK ?= npx --yes -- nwlink@1.0.0
 OUT = output
 SRC = src/main.c
-HEADERS = ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_lz.h ../common/np_text.h src/sprites.h
+HEADERS = ../common/np_files.h ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_inflate.h ../common/np_lz.h ../common/np_text.h src/sprites.h
 FLAGS = -std=c11 $(shell $(NWLINK) eadk-cflags-device) -Os -Wall -Wextra -Wno-unused-parameter \
         -fno-math-errno -fno-tree-loop-distribute-patterns -flto -fno-fat-lto-objects \
         -fwhole-program -fvisibility=internal
@@ -31,7 +31,7 @@ clean:
 
 module: $(OUT)/module.o
 $(OUT)/module.o: $(SRC) $(HEADERS) | $(OUT)
-	$(Q) $(CC) $(FLAGS) -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main \
+	$(Q) $(CC) $(FLAGS) -DNP_MODULE=1 -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main \
 	  -flinker-output=nolto-rel $(SRC) -o $@
 sim-module: $(OUT)/sim-module.o
 $(OUT)/sim-module.o: $(SRC) $(HEADERS) | $(OUT)

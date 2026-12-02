@@ -199,10 +199,58 @@ static color_t lit(uint32_t rgb, int k256) { /* the colour under the light: 0.9 
   return gfx_rgb(gfx_lerp888(rgb, 0, 256 - k256));
 }
 
-/* a convex four-sided face, filled row by row within the strip */
-static void quad(const float *px, const float *py, color_t c) {
+#define fminf_ __builtin_fminf
+#define fmaxf_ __builtin_fmaxf
+/* a convex four-sided face, filled row by row within the strip. The edges in `soft` (bit k: from corner k to
+   k + 1) are anti-aliased: those of the block's outline; the others, shared with another face of the block,
+   stay sharp, so that no seam shows between its faces. */
+static void quad(const float *px, const float *py, color_t c, int soft) {
   float y0 = py[0], y1 = py[0];
   for (int k = 1; k < 4; k++) y0 = py[k] < y0 ? py[k] : y0, y1 = py[k] > y1 ? py[k] : y1;
+#ifndef __TICE__ /* (the TI-84 Plus CE lists its gfx_* calls: sharp edges there) */
+  /* the edges as lines, e = nx x + ny y + nd, the distance inwards; a pixel is as covered as its centre is
+     inside, by half a pixel, the soft edges (and wholly inside the sharp ones) */
+  float nx[4], ny[4], nd[4], iv[4], area = 0;
+  for (int k = 0; k < 4; k++) area += px[k] * py[(k + 1) & 3] - px[(k + 1) & 3] * py[k];
+  if (area * area < 1e-4f) return; /* (seen edge on) */
+  for (int k = 0; k < 4; k++) {
+    int n = (k + 1) & 3;
+    float dx = px[n] - px[k], dy = py[n] - py[k], l = __builtin_sqrtf(dx * dx + dy * dy);
+    float u = l > 1e-4f ? (area > 0 ? 1 : -1) / l : 0;
+    nx[k] = -dy * u, ny[k] = dx * u, nd[k] = l > 1e-4f ? -(nx[k] * px[k] + ny[k] * py[k]) : 1;
+    iv[k] = nx[k] > 1e-5f || nx[k] < -1e-5f ? 1 / nx[k] : 0;
+  }
+  int a = (int)(y0 - 0.5f), b = (int)(y1 + 1.5f);
+  if (a < gfx_y0) a = gfx_y0;
+  if (b > gfx_y1) b = gfx_y1;
+  for (int y = a; y < b; y++) {
+    /* where pixel centres are covered at all (lo, hi), and wholly (flo, fhi) */
+    float yc = (float)y + 0.5f, lo = 0.5f, hi = SCREEN_W - 0.5f, flo = lo, fhi = hi;
+    for (int k = 0; k < 4; k++) {
+      float m = soft >> k & 1 ? 0.5f : 0, e0 = ny[k] * yc + nd[k];
+      if (nx[k] > 1e-5f) lo = fmaxf_(lo, (-m - e0) * iv[k]), flo = fmaxf_(flo, (m - e0) * iv[k]);
+      else if (nx[k] < -1e-5f) hi = fminf_(hi, (-m - e0) * iv[k]), fhi = fminf_(fhi, (m - e0) * iv[k]);
+      else if (e0 < -m) lo = hi + 1;
+      else if (e0 < m) flo = fhi + 1;
+    }
+    int xa = (int)__builtin_ceilf(lo - 0.5f), xb = (int)__builtin_floorf(hi - 0.5f);
+    int fa = (int)__builtin_ceilf(flo - 0.5f), fb = (int)__builtin_floorf(fhi - 0.5f);
+    if (fa < xa) fa = xa;
+    if (fb > xb) fb = xb;
+    if (fb >= fa) gfx_fill(fa, y, fb - fa + 1, 1, c);
+    else fa = xb + 1, fb = xb;
+    color_t *row = gfx_buf + (y - gfx_y0) * SCREEN_W;
+    for (int x = xa; x <= xb; x++) {
+      if (x == fa) x = fb + 1;
+      if (x > xb) break;
+      float cov = 1, xc = (float)x + 0.5f;
+      for (int k = 0; k < 4; k++)
+        if (soft >> k & 1) cov = fminf_(cov, nx[k] * xc + ny[k] * yc + nd[k] + 0.5f);
+      if (cov > 0) row[x] = gfx_mix(row[x], c, (int)(cov * 32 + 0.5f));
+    }
+  }
+#else
+  (void)soft;
   int a = (int)y0, b = (int)y1 + 1;
   if (a < gfx_y0) a = gfx_y0;
   if (b > gfx_y1) b = gfx_y1;
@@ -218,12 +266,14 @@ static void quad(const float *px, const float *py, color_t c) {
     int xl = (int)(l + 0.5f), xr = (int)(r + 0.5f);
     if (xr > xl) gfx_fill(xl, y, xr - xl, 1, c);
   }
+#endif
 }
 
 /* a block: its corner at (x, y, z), turned (Euler x, y, z about that corner, as three.js does) and scaled;
    the faces turned towards the camera, lit as the original lights them */
 static void box(float x, float y, float z, float w, float d, float rx, float ry, float rz, float s, uint32_t rgb) {
-  float cx = cos_(rx), sx = sin_(rx), cy = cos_(ry), sy = sin_(ry), cz = cos_(rz), sz = sin_(rz);
+  float cx = 1, sx = 0, cy = 1, sy = 0, cz = 1, sz = 0; /* (the tower's blocks: not turned) */
+  if (rx != 0 || ry != 0 || rz != 0) cx = cos_(rx), sx = sin_(rx), cy = cos_(ry), sy = sin_(ry), cz = cos_(rz), sz = sin_(rz);
   /* R = Rx Ry Rz */
   float m[9] = {cy * cz, -cy * sz, sy, cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy,
                 sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy};
@@ -236,17 +286,28 @@ static void box(float x, float y, float z, float w, float d, float rx, float ry,
   }
   float top = syp[0], bot = syp[0];
   for (int k = 1; k < 8; k++) top = syp[k] < top ? syp[k] : top, bot = syp[k] > bot ? syp[k] : bot;
-  if (bot < gfx_y0 || top >= gfx_y1) return;
+  if (bot + 1 < gfx_y0 || top - 1 >= gfx_y1) return; /* (a pixel more: the soft edges) */
   /* the faces: their corners (bits x, y, z) in order around, then the axis of their normal, + or - */
   static const int8_t face[6][6] = {{2, 3, 7, 6, 1, 1}, {1, 3, 7, 5, 0, 1}, {4, 5, 7, 6, 2, 1},
                                     {0, 1, 5, 4, 1, -1}, {0, 2, 6, 4, 0, -1}, {0, 1, 3, 2, 2, -1}};
+  /* ...and the face on the other side of each edge */
+  static const uint8_t next[6][4] = {{5, 1, 2, 4}, {5, 0, 2, 3}, {3, 1, 0, 4}, {5, 1, 2, 4}, {5, 0, 2, 3}, {3, 1, 0, 4}};
+  int on = 0; /* the faces turned towards the camera, at (1, 1, 1) */
   for (int f = 0; f < 6; f++) {
     int ax = face[f][4];
     float nx = m[ax] * face[f][5], ny = m[3 + ax] * face[f][5], nz = m[6 + ax] * face[f][5];
-    if (nx + ny + nz <= 0.0001f) continue; /* turned away from the camera, at (1, 1, 1) */
+    if (nx + ny + nz > 0.0001f) on |= 1 << f;
+  }
+  for (int f = 0; f < 6; f++) {
+    if (!(on >> f & 1)) continue;
     float qx[4], qy[4];
-    for (int k = 0; k < 4; k++) qx[k] = sxp[face[f][k]], qy[k] = syp[face[f][k]];
-    quad(qx, qy, lit(rgb, ny * 0.5f + 0.5f < 0.7f ? 192 : 230));
+    int soft = 0;
+    for (int k = 0; k < 4; k++) {
+      qx[k] = sxp[face[f][k]], qy[k] = syp[face[f][k]];
+      soft |= !(on >> next[f][k] & 1) << k; /* the outline: no face shown on the other side */
+    }
+    float ny = m[3 + face[f][4]] * face[f][5];
+    quad(qx, qy, lit(rgb, ny * 0.5f + 0.5f < 0.7f ? 192 : 230), soft);
   }
 }
 
@@ -272,6 +333,19 @@ static void chips_drawn(bool back) {
 static void scene(void *ctx) {
   char s[16];
   gfx_fill(0, gfx_y0, SCREEN_W, gfx_y1 - gfx_y0, HEX(0xD0CBC7));
+  if (ov) { /* (the menus cover it all: no tower under them) */
+    if (ov == OV_MENU) {
+      gfx_text_center(&np_font_title, 160, 60, T("Paused"), INK, 256);
+      for (int i = 0; i < 4; i++) button(76 + 32 * i, menu_items[i], sel == i);
+    } else {
+      gfx_text_center(&np_font_title, 160, 60, T("How to play"), INK, 256);
+      gfx_paragraph(&np_font_body, 160, 84, 220, 16,
+                    T("Press OK to drop the moving block on the tower. What hangs over the edge falls off, so the blocks get smaller. Land it just right to keep it whole. Miss the tower and it's over."),
+                    INK, 256);
+      button(176, T("Play"), true);
+    }
+    return;
+  }
   chips_drawn(true);
   /* the tower, from the bottom block on screen up; while it resets, each block shrinks away in turn */
   uint32_t top = state == S_PLAY && !frozen ? MOVING : TOP; /* (a missed block is gone, as in the original) */
@@ -289,39 +363,35 @@ static void scene(void *ctx) {
       if (i % 2) b.x = sv.pos;
       else b.z = sv.pos;
     }
+    if (ry == 0) { /* (most blocks: whether it reaches this strip at all, before working out its corners) */
+      float t = 120 - KY * (LAYER * ((float)i + sc) - cam) + K * 0.5f * (b.x + b.z - 4);
+      float u = 120 - KY * (LAYER * (float)i - cam) + K * 0.5f * (b.x + b.z + (b.w + b.d) * sc - 4);
+      if (u + 1 < gfx_y0 || t - 1 >= gfx_y1) continue;
+    }
     box(b.x, LAYER * (float)i, b.z, b.w, b.d, 0, ry, 0, sc, colour(i));
   }
   chips_drawn(false);
-  gfx_text_right(&np_font_small, 314, 14, T("Back  menu"), INK, 160);
+  /* the texts, each only in the strips it reaches (finding its letters takes longer than drawing the tower) */
+#define SEEN(f, base) ((base) - (f)->ascent < gfx_y1 && (base) + (f)->descent > gfx_y0)
+  if (SEEN(&np_font_small, 14)) gfx_text_right(&np_font_small, 314, 14, T("Back  menu"), INK, 160);
   if (state == S_READY) {
     gfx_rrect_outline(122, 44, 76, 34, 0, 3, INK, 256);
-    gfx_text_center(&np_font_title, 160, 68, T("Start"), INK, 256);
-  } else {
+    if (SEEN(&np_font_title, 68)) gfx_text_center(&np_font_title, 160, 68, T("Start"), INK, 256);
+  } else if (SEEN(&np_font_title, state == S_OVER ? 46 : 32)) {
     num(s, state == S_RESET ? shown : sv.score);
     gfx_text_center(&np_font_title, 160, state == S_OVER ? 46 : 32, s, INK, 256);
   }
-  if (state == S_PLAY && (frozen || sv.score < 3))
+  if (state == S_PLAY && (frozen || sv.score < 3) && SEEN(&np_font_body, 52))
     gfx_text_center(&np_font_body, 160, 52, frozen ? T("Press OK to go on") : T("Press OK to place the block"), INK, 256);
   if (state == S_OVER && now - over_t > 300) {
-    gfx_text_center(&np_font_title, 160, 72, T("Game Over"), INK, 256);
-    gfx_text_center(&np_font_body, 160, 90, T("You did great, you're the best."), INK, 256);
-    gfx_text_center(&np_font_body, 160, 106, T("Press OK to start again"), INK, 256);
-    char *e = s;
-    for (const char *p = T("Best "); *p;) *e++ = *p++;
-    num(e, sv.best);
-    gfx_text_center(&np_font_small, 160, 119, s, INK, 190);
-  }
-  if (ov) {
-    gfx_fill(0, gfx_y0, SCREEN_W, gfx_y1 - gfx_y0, HEX(0xD0CBC7));
-    if (ov == OV_MENU) {
-      gfx_text_center(&np_font_title, 160, 60, T("Paused"), INK, 256);
-      for (int i = 0; i < 4; i++) button(76 + 32 * i, menu_items[i], sel == i);
-    } else {
-      gfx_text_center(&np_font_title, 160, 60, T("How to play"), INK, 256);
-      gfx_paragraph(&np_font_body, 160, 84, 220, 16,
-                    T("Press OK to drop the moving block on the tower. What hangs over the edge falls off, so the blocks get smaller. Land it just right to keep it whole. Miss the tower and it's over."),
-                    INK, 256);
-      button(176, T("Play"), true);
+    if (SEEN(&np_font_title, 72)) gfx_text_center(&np_font_title, 160, 72, T("Game Over"), INK, 256);
+    if (SEEN(&np_font_body, 90)) gfx_text_center(&np_font_body, 160, 90, T("You did great, you're the best."), INK, 256);
+    if (SEEN(&np_font_body, 106)) gfx_text_center(&np_font_body, 160, 106, T("Press OK to start again"), INK, 256);
+    if (SEEN(&np_font_small, 119)) {
+      char *e = s;
+      for (const char *p = T("Best "); *p;) *e++ = *p++;
+      num(e, sv.best);
+      gfx_text_center(&np_font_small, 160, 119, s, INK, 190);
     }
   }
 }

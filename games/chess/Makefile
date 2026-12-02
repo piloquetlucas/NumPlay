@@ -51,8 +51,10 @@ clean:
 # calculator, and as a relocatable object for the simulator build.
 .PHONY: module sim-module
 module: $(BUILD_DIR)/module.o
-$(BUILD_DIR)/module.o: $(SRC) src/chess.h src/sprites.h | $(BUILD_DIR)
-	$(Q) $(CC) $(CFLAGS) -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel $(SRC) -o $@
+# (in NumPlay, the C library's functions are the launcher's: no src/libc.c)
+$(BUILD_DIR)/module.o: $(SRC) src/chess.h src/sprites.h ../common/np_files.h | $(BUILD_DIR)
+	$(Q) $(CC) $(CFLAGS) -DNP_MODULE=1 -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel \
+	  $(filter-out src/libc.c,$(SRC)) -o $@
 
 sim-module: $(BUILD_DIR)/sim-module.o
 $(BUILD_DIR)/sim-module.o: src/main.c src/chess.c src/chess.h src/sprites.h | $(BUILD_DIR)

@@ -13,8 +13,7 @@
 #include <eadk.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include "../../common/epsilon_app.h"
-#include "../../common/epsilon_files.h"
+#include "../../common/np_files.h"
 #include "../../common/np_text.h"
 #ifdef __TICE__
 #include <string.h>
