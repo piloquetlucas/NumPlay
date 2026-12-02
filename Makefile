@@ -22,7 +22,7 @@ GAME_REDIRECT_ARG = $(if $(filter $(1),$(GAMES_OUT)),OUT=../../$(B)/games/$(1),B
 RAM_LIMIT = 148928
 CUSTOM_RAM = 133652
 # NumPlay.nwa must stay under 1900 KB once installed
-SIZE_LIMIT = 1945600
+SIZE_LIMIT = 1935360
 
 EADK_CFLAGS := $(shell $(NWLINK) eadk-cflags-device)
 
