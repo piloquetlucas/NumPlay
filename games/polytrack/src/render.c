@@ -61,7 +61,13 @@ static float matlin[3][PT_NMAT][3], custom_lin[9][3], ground_lin[3][3];
 static float lA[3], lB[3];          /* a face's light: lA + lB n.y + LK max(0, n.sun) (lit) */
 #define LK (4.7f / PT_PI)
 static uint8_t srgb[1025];
-static uint16_t back_lut[256];
+/* the sky and the ground (background), 256 steps from straight down to straight up: built for each frame on its first
+   strip (back_build), in pt_scratch (free once the frame's triangles are made, until the next frame's physics), two
+   pixels a word for each row of a pair, their colours ordered-dithered (2 x 2) between RGB565's steps, so that the
+   sky's long gradient has no bands */
+#define back_lut ((uint32_t (*)[256])pt_scratch)
+static float back_g[3];             /* the lit ground's colour */
+static bool back_new;
 static float fog_rgb[3];
 static int fog_c[3];
 
@@ -75,7 +81,7 @@ static float lin_of(int c8) {
 static void hex_lin(uint32_t h, float *o) {
   o[0] = lin_of((int)(h >> 16 & 255)), o[1] = lin_of((int)(h >> 8 & 255)), o[2] = lin_of((int)(h & 255));
 }
-static void color_setup(void) {
+PT_COLD static void color_setup(void) {
   static int done;
   if (done) return;
   done = 1;
@@ -152,7 +158,7 @@ static void look_at(camera_t *cam, v3 eye, v3 target) {
   cam->fwd = vneg(z);
 }
 
-void chase_reset(chase_t *ch, v3 pos, qt rot) {
+PT_COLD void chase_reset(chase_t *ch, v3 pos, qt rot) {
   ch->anchor = vadd(qrot(rot, V3(1e-5f, 0.0f, -1.0f)), pos);
   ch->up = qrot(rot, V3(0.0f, 1.0f, 0.0f));
 }
@@ -375,21 +381,8 @@ void rd_begin(const camera_t *cam, int env, int sun_byte, bool sky_only) {
   hex_lin(0x9BD1FF, hz);
   /* (the far track fades to the ground's colour seen far off) */
   for (int k = 0; k < 3; k++) fog_rgb[k] = g[k] + (hz[k] - g[k]) * 0.18f, fog_c[k] = enc(fog_rgb[k]);
-  for (int i = 0; i < 256; i++) {
-    float dy = ((float)i - 127.5f) / 127.5f;
-    int r, gg, b;
-    if (dy >= 0.0f) {
-      float h = pt_powf(pt_clampf(dy, 0.01f, 1.0f), 0.2f);
-      r = (int)((5.0f * h + 255.0f * (1.0f - h)) + 0.5f);
-      gg = (int)((140.0f * h + 255.0f * (1.0f - h)) + 0.5f);
-      b = 255;
-    } else {
-      float dist = pt_maxf(C.pos.y, 0.25f) / -dy;
-      float t = pt_clampf(dist / 10000.0f, 0.0f, 1.0f);
-      r = enc(g[0] + (hz[0] - g[0]) * t), gg = enc(g[1] + (hz[1] - g[1]) * t), b = enc(g[2] + (hz[2] - g[2]) * t);
-    }
-    back_lut[i] = rgb565(r, gg, b);
-  }
+  for (int k = 0; k < 3; k++) back_g[k] = g[k];
+  back_new = true;
   (void)sky_only;
 }
 
@@ -865,6 +858,46 @@ void rd_adapt(uint32_t spent_ms) {
 static uint16_t zbuf[SCREEN_W * STRIP_ROWS] __attribute__((aligned(4)));
 
 
+/* back_lut for this frame: the sky dome (horizon white, zenith (5, 140, 255)) above, the lit ground below, fading
+   into the haze (#9bd1ff) with distance; each colour in quarters of its 8 bits, then each channel's steps of RGB565
+   cut in four, the pixels of a 2 x 2 taking the next step up from the first, third, fourth and second quarter on */
+_Static_assert(sizeof(uint32_t) * 2 * 256 <= sizeof pt_scratch, "pt_scratch");
+static void back_build(void) {
+  float hz[3], *g = back_g;
+  hex_lin(0x9BD1FF, hz);
+  for (int i = 0; i < 256; i++) {
+    float dy = ((float)i - 127.5f) / 127.5f;
+    int c[3];
+    if (dy >= 0.0f) {
+      float h = pt_powf(pt_clampf(dy, 0.01f, 1.0f), 0.2f);
+      c[0] = (int)((5.0f * h + 255.0f * (1.0f - h)) * 4.0f + 0.5f);
+      c[1] = (int)((140.0f * h + 255.0f * (1.0f - h)) * 4.0f + 0.5f);
+      c[2] = 1020;
+    } else {
+      float dist = pt_maxf(C.pos.y, 0.25f) / -dy;
+      float t = pt_clampf(dist / 10000.0f, 0.0f, 1.0f);
+      for (int k = 0; k < 3; k++) {
+        /* (between two of srgb's steps: a quarter for each quarter of the way) */
+        float l = (g[k] + (hz[k] - g[k]) * t) * 1024.0f;
+        int j = (int)l;
+        j = j < 0 ? 0 : j > 1023 ? 1023 : j;
+        float f = pt_clampf(l - (float)j, 0.0f, 1.0f);
+        c[k] = srgb[j] * 4 + (int)((float)(srgb[j + 1] - srgb[j]) * 4.0f * f);
+      }
+    }
+    /* (in quarters of a step of 5 or 6 bits) */
+    int r = c[0] * 124 / 1020, gg = c[1] * 252 / 1020, b = c[2] * 124 / 1020;
+    static const uint8_t D[4] = {0, 2, 3, 1};
+    uint32_t px[4];
+    for (int k = 0; k < 4; k++) {
+      int d = D[k], r5 = (r + d) >> 2, g6 = (gg + d) >> 2, b5 = (b + d) >> 2;
+      px[k] = (uint32_t)((r5 > 31 ? 31 : r5) << 11 | (g6 > 63 ? 63 : g6) << 5 | (b5 > 31 ? 31 : b5));
+    }
+    back_lut[0][i] = px[0] | px[1] << 16;
+    back_lut[1][i] = px[2] | px[3] << 16;
+  }
+}
+
 __attribute__((noinline)) static void background(int ys, int ye) {
   /* the view ray's height, every 32 pixels (in between, a straight line, a colour every 8 pixels): dir = right (x - CX)/f
      + up (CY - y)/f + fwd; and the depth buffer cleared */
@@ -874,6 +907,7 @@ __attribute__((noinline)) static void background(int ys, int ye) {
     zall[x] = zall[x + 1] = zall[x + 2] = zall[x + 3] = zall[x + 4] = zall[x + 5] = zall[x + 6] = zall[x + 7] = 0;
   for (int y = ys; y < ye; y++) {
     uint32_t *row = (uint32_t *)(void *)(gfx_buf + (y - ys) * SCREEN_W);
+    const uint32_t *lut = back_lut[y & 1];
     float yy = CY - ((float)y + 0.5f);
     float base = uy * yy + fy, yy2 = yy * yy * ff + 1.0f;
     int32_t prev = 0;
@@ -885,12 +919,12 @@ __attribute__((noinline)) static void background(int ys, int ye) {
       if (x > 0) {
         uint32_t *o = row + (x - 32) / 2;
         if ((prev >> 16) == (idx >> 16)) {
-          uint32_t c = back_lut[prev >> 16] * 0x10001u;
+          uint32_t c = lut[prev >> 16];
           for (int k = 0; k < 16; k += 4) o[k] = o[k + 1] = o[k + 2] = o[k + 3] = c;
         } else {
           int32_t d = (idx - prev) / 4, f = prev + d / 2;
           for (int k = 0; k < 16; k += 4, f += d) {
-            uint32_t c = back_lut[f >> 16] * 0x10001u;
+            uint32_t c = lut[f >> 16];
             o[k] = o[k + 1] = o[k + 2] = o[k + 3] = c;
           }
         }
@@ -1170,6 +1204,7 @@ __attribute__((noinline)) static void raster(const tri *t, int ys, int ye) {
 void rd_draw(void) {
   int ys = gfx_y0, ye = gfx_y1;
   rd_tris = ntris + nback;
+  if (back_new) back_build(), back_new = false;
   background(ys, ye);
   /* (a triangle meets rows ys..ye - 1 when y0 <= the last's middle and y2 > the first's) */
   int lo = ys * 16 + 8, hi = (ye - 1) * 16 + 8;

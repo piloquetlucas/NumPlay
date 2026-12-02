@@ -12,7 +12,7 @@ static int ffloor(float f) {
   return (float)i > f ? i - 1 : i;
 }
 
-void world_load(int track) {
+PT_COLD void world_load(int track) {
   memset(&W, 0, sizeof W);
   W.id = track;
   W.t = &pt_tracks[track];
@@ -382,7 +382,7 @@ qt world_quat(int rot, int axis) {
   return mat_quat(&m);
 }
 
-void world_start(v3 *pos, qt *rot) {
+PT_COLD void world_start(v3 *pos, qt *rot) {
   pt_inst inst;
   world_inst(W.t->start, &inst);
   const pt_inst *in = &inst;
@@ -397,7 +397,7 @@ void world_start(v3 *pos, qt *rot) {
   *pos = vadd(world_origin(in), off);
 }
 
-void world_detector(int k, detector_t *d) {
+PT_COLD void world_detector(int k, detector_t *d) {
   const pt_spec *s = &pt_specs[W.t->spec + k];
   pt_inst inst;
   world_inst(s->inst, &inst);
