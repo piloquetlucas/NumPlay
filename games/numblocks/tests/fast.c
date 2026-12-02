@@ -40,15 +40,24 @@ static int icon_shown(int ic) {
 }
 
 static void tables(void) {
-  /* textures: 8 x 8, each texel's colour in its palette (16), the palette's colours in gpal */
-  int bad = 0;
-  for (int t = 0; t < NTEX; t++)
+  /* textures: 8 x 8 but for the HD ones (16 x 16: the ground, stone, trees...), each texel's colour in its palette
+   * (16), the palette's colours in gpal; in the pool one after the other */
+  int bad = 0, hd = 0, at = 0;
+  for (int t = 0; t < NTEX; t++) {
+    bool full = tex_off[t] & TEX_HD, fine = false;
+    hd += full;
+    bad += (tex_off[t] & 0x7FFF) != at;
+    at += full ? 128 : 32;
     for (int v = 0; v < 16; v++)
       for (int u = 0; u < 16; u++) {
         int i = tex_at(t, u, v);
-        bad += i < 0 || i > 15 || tex_at(t, u, v) != tex_at(t, u | 1, v | 1);   /* (2 x 2 of 16 a texel) */
+        bad += i < 0 || i > 15;
+        if (!full) bad += tex_at(t, u, v) != tex_at(t, u | 1, v | 1);   /* (2 x 2 of 16 a texel) */
+        else fine |= tex_at(t, u, v) != tex_at(t, u | 1, v | 1);
       }
-  CHECK(bad == 0 && sizeof tex_px[0] == 32);
+    bad += full && !fine;
+  }
+  CHECK(bad == 0 && hd >= 40 && (tex_off[TX_GRASS_TOP] & TEX_HD) && (tex_off[TX_STONE] & TEX_HD));
   /* every block's and item's icon shows something, and the icons kept as sprites are 8 x 8, at twice that */
   int blocks = 0, cubes = 0, flats = 0, items = 0;
   for (int b = 1; b < B_N; b++) {
@@ -83,8 +92,8 @@ static void tables(void) {
   for (int r = 0; r < N_RECIPES; r++)
     if (recipes[r].out == I_WOODEN_PICKAXE) pick = r;
   CHECK(pick >= 0 && recipes[pick].w == 3 && recipes[pick].h == 3 && RC_IN(&recipes[pick], 4) == I_STICK);
-  printf("  textures 8 x 8: %d; icons: %d blocks' (%d whole blocks, %d plants made from textures), %d items'\n", NTEX,
-         blocks, cubes, flats, items);
+  printf("  textures: %d, %d of them 16 x 16, the others 8 x 8; icons: %d blocks' (%d whole blocks, %d plants made from "
+         "textures), %d items'\n", NTEX, hd, blocks, cubes, flats, items);
 }
 
 /* the regions (nb.h): empty, what kind, how high what is in each goes */

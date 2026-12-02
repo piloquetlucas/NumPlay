@@ -11,7 +11,11 @@
 #define NTEX 217
 #endif
 /* tex_flags: bits 0-4, the first palette index tinted by the biome (16: none); 0x20: has see-through texels */
-extern const uint8_t tex_px[NTEX][32];   /* 8 x 8 texels, 4 bits each (tools/shrink.py): tex_at */
+/* the textures' texels, 4 bits each (tools/shrink.py): texture n's at tex_off[n], 16 x 16 with TEX_HD, else
+ * 8 x 8 (tex_at) */
+extern const uint8_t tex_pool[];
+extern const uint16_t tex_off[NTEX];
+#define TEX_HD 0x8000
 extern const uint16_t gpal[256];   /* the textures' and the sprites' colours (tools/shrink.py) */
 extern const uint8_t tex_pal[NTEX][16];   /* (gpal's) */
 #define TEX_COL(tex, i) (gpal[tex_pal[tex][i]])
@@ -32,10 +36,16 @@ extern const int8_t biome_temp[256];   /* temperature x 50 */
 extern const uint8_t biome_rain[256];   /* 1: it rains (or snows), 2: a snowy biome */
 /* rain and snow: runs down a texel column {row, column, length, alpha}, by row; idx: the first run at or below a row */
 extern const uint8_t rain_run[][4], snow_run[][4], rain_idx[257], snow_idx[257];
-/* texel (u, v) of a texture, u and v 0..15 as Minecraft's 16 x 16 (kept at 8 x 8) */
+/* texel (u, v) of a texture, u and v 0..15 as Minecraft's 16 x 16 (most kept at 8 x 8: texel u / 2, v / 2) */
 static inline __attribute__((always_inline)) int tex_at(int tex, int u, int v) {
-  uint8_t p = tex_px[tex][(v >> 1) * 4 + (u >> 2)];
-  return (u & 2) ? p >> 4 : p & 15;
+  unsigned o = tex_off[tex];
+  const uint8_t *p = tex_pool + (o & 0x7FFF);
+  if (o & TEX_HD) {
+    uint8_t b = p[v * 8 + (u >> 1)];
+    return (u & 1) ? b >> 4 : b & 15;
+  }
+  uint8_t b = p[(v >> 1) * 4 + (u >> 2)];
+  return (u & 2) ? b >> 4 : b & 15;
 }
 /* the clouds' map: 128 x 128 cells (two of Minecraft's 12-block cells across), a bit each */
 extern const uint8_t clouds[128 * 128 / 8];

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Makes tools/pack.py's tables smaller, in place (src/data.c, src/data_dims.c): run after it (make data).
 
-- block textures: 16 x 16 texels to 8 x 8 (tex_px[n][32]; render.c's texel() reads texel u, v of 16 at u / 2, v / 2);
+- block textures: 16 x 16 texels to 8 x 8 (tex_at reads texel u, v of 16 at u / 2, v / 2), but for the ones that
+  fill most of the view (HD: the ground, stone, ores, logs, leaves, water...), kept at 16 x 16: all in one pool
+  (tex_pool, a texture's texels at tex_off[n], TEX_HD for 16 x 16; the last stage, hd);
 - the inventory's icons (blocks' and items', 16 x 16): 8 x 8, drawn at twice their size (spr_alpha bit 2), and
   so the screens' buttons, the creative tabs and the player in the inventory;
 - the clouds' map: 256 x 256 cells to 128 x 128 (each cell twice as wide, cloud_at in render.c);
@@ -323,7 +325,7 @@ def boxes(src):
 def recipes(src):
     """the recipes' ingredients: in a pool (rc_pool, from Recipe.at), each an index into rc_ing (the different ones)"""
     m = re.search(r"const Recipe recipes\[(\d+)\] = \{(.*?)\};\n", src)
-    if not m:
+    if not m or "rc_pool" in src:
         return src
     recs = re.findall(r"\{(\d+),(\d+),(\d+),(\d+),\{([^}]*)\}\}", m.group(2))
     ing, pool, rows = [], [], []
@@ -341,11 +343,50 @@ def recipes(src):
     return src[:m.start()] + text + src[m.end():]
 
 
+# the textures kept at 16 x 16 (data.h's TX_ names): what fills most of the view, the ground, stone, the ores,
+# trees, water and lava, sand and snow, and the blocks a player puts down most (planks, cobblestone, glass, the
+# crafting table and the furnace). Each costs 96 bytes more than at 8 x 8. (Not the plants: their finer holes
+# send more rays on through them, a few percent of a frame in a meadow.)
+HD = """STONE STONE_GRANITE STONE_DIORITE STONE_ANDESITE GRASS_TOP GRASS_SIDE DIRT GRASS_SIDE_OVERLAY
+GRASS_SIDE_SNOWED COBBLESTONE PLANKS_OAK BEDROCK WATER_STILL WATER_FLOW LAVA_STILL LAVA_FLOW SAND GRAVEL GOLD_ORE
+IRON_ORE COAL_ORE DIAMOND_ORE REDSTONE_ORE LAPIS_ORE LOG_OAK_TOP LOG_OAK LOG_SPRUCE_TOP LOG_SPRUCE LOG_BIRCH_TOP
+LOG_BIRCH LEAVES_OAK LEAVES_SPRUCE LEAVES_BIRCH LEAVES_JUNGLE LEAVES_ACACIA LEAVES_BIG_OAK GLASS SANDSTONE_TOP
+SANDSTONE_NORMAL SNOW CLAY CRAFTING_TABLE_TOP CRAFTING_TABLE_SIDE CRAFTING_TABLE_FRONT FURNACE_TOP
+FURNACE_SIDE FURNACE_FRONT_OFF""".split()
+
+
+def hd(src, full):
+    """the HD textures' 16 x 16 texels (full: tools/pack.py's tex_px[n][128]) with the others' 8 x 8, in one pool"""
+    if "tex_off" in src or not full:
+        return src
+    t = find(src, "tex_px")
+    n = int(re.match(r"\[(\d+)\]", t[2]).group(1))
+    ids = dict(re.findall(r"#define TX_(\w+) (\d+)", open(DATA_H).read()))
+    keep = set(int(ids[name]) for name in HD)
+    pool, offs = [], []
+    for k in range(n):
+        if k in keep:
+            offs.append(len(pool) | 0x8000)
+            pool += full[k * 128:(k + 1) * 128]
+        else:
+            offs.append(len(pool))
+            pool += t[3][k * 32:(k + 1) * 32]
+    assert len(pool) < 0x8000
+    text = "const uint8_t tex_pool[%d] = {\n%s\n};\nconst uint16_t tex_off[%d] = {%s};" % (
+        len(pool), "\n".join("  " + ",".join(map(str, pool[i:i + 32])) + "," for i in range(0, len(pool), 32)),
+        n, ",".join(map(str, offs)))
+    return src[:t[0]] + text + src[t[1]:]
+
+
 # what tools/pack.py writes in src/data.h, and what it is once the tables are made smaller
 HEADER = [
     ("#include <stdint.h>\n", "#include <stdbool.h>\n#include <stdint.h>\n"),
     ("extern const uint8_t tex_px[NTEX][128];\nextern const uint16_t tex_pal[NTEX][16];\n",
-     "extern const uint8_t tex_px[NTEX][32];   /* 8 x 8 texels, 4 bits each (tools/shrink.py): tex_at */\n"
+     "/* the textures' texels, 4 bits each (tools/shrink.py): texture n's at tex_off[n], 16 x 16 with TEX_HD, else\n"
+     " * 8 x 8 (tex_at) */\n"
+     "extern const uint8_t tex_pool[];\n"
+     "extern const uint16_t tex_off[NTEX];\n"
+     "#define TEX_HD 0x8000\n"
      "extern const uint16_t gpal[256];   /* the textures' and the sprites' colours (tools/shrink.py) */\n"
      "extern const uint8_t tex_pal[NTEX][16];   /* (gpal's) */\n"
      "#define TEX_COL(tex, i) (gpal[tex_pal[tex][i]])\n"),
@@ -354,10 +395,16 @@ HEADER = [
      "extern const uint8_t blk_bi[B_N];\n"
      "#define blk_box_of(b) (box_set[blk_bi[b]])   /* the boxes of block b */\n"),
     ("#define BF_OPAQUE 8\n",
-     "/* texel (u, v) of a texture, u and v 0..15 as Minecraft's 16 x 16 (kept at 8 x 8) */\n"
+     "/* texel (u, v) of a texture, u and v 0..15 as Minecraft's 16 x 16 (most kept at 8 x 8: texel u / 2, v / 2) */\n"
      "static inline __attribute__((always_inline)) int tex_at(int tex, int u, int v) {\n"
-     "  uint8_t p = tex_px[tex][(v >> 1) * 4 + (u >> 2)];\n"
-     "  return (u & 2) ? p >> 4 : p & 15;\n"
+     "  unsigned o = tex_off[tex];\n"
+     "  const uint8_t *p = tex_pool + (o & 0x7FFF);\n"
+     "  if (o & TEX_HD) {\n"
+     "    uint8_t b = p[v * 8 + (u >> 1)];\n"
+     "    return (u & 1) ? b >> 4 : b & 15;\n"
+     "  }\n"
+     "  uint8_t b = p[(v >> 1) * 4 + (u >> 2)];\n"
+     "  return (u & 2) ? b >> 4 : b & 15;\n"
      "}\n"
      "/* the clouds' map: 128 x 128 cells (two of Minecraft's 12-block cells across), a bit each */\n"
      "extern const uint8_t clouds[128 * 128 / 8];\n"
@@ -398,15 +445,25 @@ def header(path):
     open(path, "w").write(h)
 
 
-def shrink(path):
+def shrink(path, full_from=None):
+    """full_from: tools/pack.py's data file to take the HD textures' 16 x 16 texels from, when path is made small
+    already (by default path itself, as tools/pack.py writes it)"""
     src = open(path).read()
+    t = find(open(full_from).read() if full_from else src, "tex_px")
+    full = t[3] if t and t[2].endswith("[128]") else None
     for stage in (textures, icons, clouds, skins, palette, gui, derived, boxes, recipes):
         src = stage(src)
+    src = hd(src, full)
     open(path, "w").write(src)
     print(f"{path}: done")
 
 
 if __name__ == "__main__":
+    # shrink.py src/data.c ... (as tools/pack.py writes them), or shrink.py --hd-from FULL.c src/data.c
     header(DATA_H)
-    for p in sys.argv[1:]:
-        shrink(p)
+    args = sys.argv[1:]
+    full_from = None
+    if args[:1] == ["--hd-from"]:
+        full_from, args = args[1], args[2:]
+    for p in args:
+        shrink(p, full_from)

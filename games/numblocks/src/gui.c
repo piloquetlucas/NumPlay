@@ -34,11 +34,26 @@ static __attribute__((optimize("O2"))) void sprite_part(int id, int x, int y, in
   uint16_t pal[16];   /* (its colours, looked up once) */
   for (int i = 0; i < 16; i++) pal[i] = SPR_COL(id, i);
   for (int r = r0; r < r1; r++) {
-    uint16_t *d = row_at(y + r);
+    uint16_t *d = row_at(y + r) + x;
     const uint8_t *s = px + ((sy + r) >> k) * stride;
-    for (int c = c0; c < c1; c++) {
+    int c = c0;
+    if (!k) {
+      /* (at full size: a byte, two pixels, at a time) */
+      if ((sx + c) & 1) {
+        int i = s[(sx + c) >> 1] >> 4;
+        if (i) d[c] = pal[i];
+        c++;
+      }
+      for (const uint8_t *q = s + ((sx + c) >> 1); c + 1 < c1; c += 2, q++) {
+        int b = *q;
+        if (!b) continue;
+        if (b & 15) d[c] = pal[b & 15];
+        if (b >> 4) d[c + 1] = pal[b >> 4];
+      }
+    }
+    for (; c < c1; c++) {
       int u = (sx + c) >> k, i = (u & 1) ? s[u >> 1] >> 4 : s[u >> 1] & 15;
-      if (i) d[x + c] = pal[i];
+      if (i) d[c] = pal[i];
     }
   }
 }

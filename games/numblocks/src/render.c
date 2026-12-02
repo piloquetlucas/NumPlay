@@ -931,15 +931,16 @@ static INLINE uint16_t fogged(uint16_t c, const float *b, float su, float t) {
  * front: that face over the whole cell, its texture's palette tinted and shaded once; a top or
  * bottom face is met as far all along a row. A pixel it could not draw is traced. fog: some of it
  * may be far enough for the fog */
-static HOT __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s,
-                                              bool fog) {
+/* (made twice: for a texture kept at 8 x 8, ts 1, and for one at 16 x 16, ts 0) */
+static INLINE void face_fill_t(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s, bool fog,
+                               const uint8_t *px, const int ts) {
   int tex = s->tex, fl = tex_flags[tex];
   const uint16_t *pal = fill_pal(tex, s->tint, s->shade);
   int f = s->f, a = f >> 1, ka = KA[a], ku = KU[a], kv = KV[a];
   int fu = f == 2 || f == 5 ? 15 : 0, fv = a ? 15 : 0;
   const float o[3] = {ox, oy, oz}, sc[3] = {s->x, s->y, s->z};
   float K = s->plane * (1 / 16.0f) - o[ka], U0 = o[ku] - sc[ku], V0 = o[kv] - sc[kv];
-  const uint8_t *px = tex_px[tex];
+  const int trow = 3 - ts, tsu = ts + 1;   /* (tex_at) */
   bool see = fl & 0x20, black = s->flags & 4;
   for (int r = 0; r < SR; r++) {
     const float *b = rb[r];
@@ -953,7 +954,7 @@ static HOT __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb
       int iu = (int)((U0 + (uA + uB * su) * t) * 16), iv = (int)((V0 + (vA + vB * su) * t) * 16);
       uint16_t c;
       if ((unsigned)iu > 15 || (unsigned)iv > 15) goto miss;
-      int u = iu ^ fu, v = iv ^ fv, q = px[(v >> 1) * 4 + (u >> 2)], tx = (u & 2) ? q >> 4 : q & 15;
+      int u = iu ^ fu, v = iv ^ fv, q = px[((v >> ts) << trow) + (u >> tsu)], tx = (u >> ts & 1) ? q >> 4 : q & 15;
       if (!tx && see) {
         if (!black) goto miss;
         c = 0;   /* (Fast leaves: black) */
@@ -965,6 +966,13 @@ static HOT __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb
       cb[r][x] = trace(b[0] + rgx * su, b[1], b[2] + rgz * su), zb[r][x] = last_t;
     }
   }
+}
+static HOT __attribute__((unused)) void face_fill(uint16_t (*cb)[RW], float (*zb)[RW], float (*rb)[3], int x0, const Sample *s,
+                                              bool fog) {
+  const unsigned to = tex_off[s->tex];
+  const uint8_t *px = tex_pool + (to & 0x7FFF);
+  if (to & TEX_HD) face_fill_t(cb, zb, rb, x0, s, fog, px, 0);
+  else face_fill_t(cb, zb, rb, x0, s, fog, px, 1);
 }
 
 /* A 4 x 4 cell whose corners and middle all met faces of the same plane, of different blocks:
@@ -2236,7 +2244,7 @@ static void strips_sent(bool still) { shown_ok = still; }
 
 /* the picture, a strip at a time: traced, the entities and the rest drawn in, shown at PS x PS, the HUD over it */
 static HOT void trace_strips(uint16_t *strip, bool still, bool fast_sky) {
-  uint16_t cbuf[SR][RW];             /* a strip of the picture */
+  uint16_t cbuf[SR][RW] __attribute__((aligned(4)));   /* a strip of the picture (its rows read a word at a time) */
   float zbuf[SR][RW];                /* and how far each pixel's ray went (entities are hidden behind) */
   enum { NC = RW / 4 };
   static Sample cn[2][NC + 1], ed[2][NC + 1], md[2 * NC + 1];   /* corners, edges' middles, the middle row */
@@ -2336,20 +2344,26 @@ static HOT void trace_strips(uint16_t *strip, bool still, bool fast_sky) {
 #if PS == 2
       for (int x = 0; x < RW; x += 2) d[x] = c[x] * 0x10001u, d[x + 1] = c[x + 1] * 0x10001u;
 #else
-      /* screen column 3 px - 2 + k shows picture column px: words of two screen pixels, three of them for two
-       * picture columns (from px 1 on; px 0 only reaches screen column 0) */
-      uint16_t *h = (uint16_t *)d;
-      h[0] = c[0];
-      for (int x = 1, o = 1; x < RW - 1; x += 2, o += 6) {
-        uint32_t a = c[x], b = c[x + 1];
-        h[o] = (uint16_t)a, h[o + 1] = (uint16_t)a, h[o + 2] = (uint16_t)a;
-        h[o + 3] = (uint16_t)b, h[o + 4] = (uint16_t)b, h[o + 5] = (uint16_t)b;
+      /* screen column 3 px - 2 + k shows picture column px: of the words of two screen pixels, word 3 q shows
+       * picture columns 2 q and 2 q + 1, word 3 q + 1 column 2 q + 1 twice, word 3 q + 2 column 2 q + 2 twice
+       * (a word at a time: three stores for two picture columns) */
+      typedef uint32_t u32a __attribute__((may_alias));
+      const u32a *cw = (const u32a *)(const void *)c;   /* (columns 2 q and 2 q + 1 in a word) */
+      for (int q = 0; q < (SCREEN_W / 2 - 1) / 3; q++) {
+        uint32_t ab = cw[q], b = ab >> 16, e = c[2 * q + 2];
+        d[3 * q] = ab, d[3 * q + 1] = b | b << 16, d[3 * q + 2] = e | e << 16;
       }
-      h[SCREEN_W - 1] = c[RW - 1];
+      d[SCREEN_W / 2 - 1] = cw[(RW - 2) / 2];
 #endif
+      /* the other PS - 1 rows: copies, two words at a time */
+      typedef uint64_t u64a __attribute__((may_alias, aligned(4)));
       for (int k = 1; k < PS; k++) {
-        uint32_t *d2 = d + k * SCREEN_W / 2;
-        for (int x = 0; x < SCREEN_W / 2; x++) d2[x] = d[x];
+        u64a *d2 = (u64a *)(void *)(d + k * SCREEN_W / 2);
+        const u64a *s2 = (const u64a *)(void *)d;
+        for (int x = 0; x < SCREEN_W / 4; x += 4) {
+          u64a w0 = s2[x], w1 = s2[x + 1], w2 = s2[x + 2], w3 = s2[x + 3];
+          d2[x] = w0, d2[x + 1] = w1, d2[x + 2] = w2, d2[x + 3] = w3;
+        }
       }
       if (r % SUB == SUB - 1) {
         int y = py + r + 1 - SUB;

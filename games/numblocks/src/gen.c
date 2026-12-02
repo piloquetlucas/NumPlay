@@ -92,7 +92,8 @@
  *  - Populations remember (per chunk, 16 kept) which lakes and dungeons passed;
  *    a known failure only makes its random draws.
  *  - The file asks for -Os, IEEE float semantics (no fast-math, no FMA
- *    contraction, whatever the build flags) and -O2 for the hot loops (HOT).
+ *    contraction, whatever the build flags), the hot loops (HOT) too: at -O2
+ *    they were 4 KB more and made a world no faster (tools/emu.py).
  * ---------------------------------------------------------------------------
  */
 #include "gen.h"
@@ -138,8 +139,8 @@ int gen_dungeon_spawners(int x, int z, int *out, int n) {
 
 /* The float arithmetic here must be done as written (IEEE single precision, each operation
  * rounded): the game builds with -ffast-math, which would fuse multiply-adds, reassociate sums
- * and turn divisions into multiplications, and change the terrain. Size first by default; the
- * hot loops ask for O2 (HOT). Constants meant as doubles are written so that
+ * and turn divisions into multiplications, and change the terrain. Size first, the hot loops (HOT)
+ * too (at O2 they were 4 KB more, and no faster). Constants meant as doubles are written so that
  * -fsingle-precision-constant cannot change them (exact in float, or computed). */
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -148,7 +149,7 @@ int gen_dungeon_spawners(int x, int z, int *out, int n) {
 #pragma GCC optimize("no-fast-math", "fp-contract=off", "Os")
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
-#define HOT __attribute__((hot, optimize("O2", "no-fast-math", "fp-contract=off")))
+#define HOT __attribute__((hot, optimize("Os", "no-fast-math", "fp-contract=off")))
 #else
 #define HOT
 #endif
