@@ -12,7 +12,7 @@ typedef struct {
     struct { uint16_t c; } fill;
     struct { float x, y, w, h; uint16_t c; int16_t r; } rr;
     struct { uint32_t top, bottom; int16_t y, h; } grad;
-    struct { const uint16_t *rows; int16_t y; } rows;
+    struct { const uint16_t (*rows)[4]; int16_t y; } rows;
     struct { const Img *im; int32_t ua, ub, va, vb, u0, v0; } image;   /* u = u0 + ua x + ub y (16.16) */
     struct { const Img *im; int16_t x, y; uint8_t zs; } blit;            /* its top-left; log2 of its zoom */
     struct { const char *s; uint8_t font; uint16_t c, oc; int16_t x, y; } text;
@@ -90,7 +90,18 @@ void gfx_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom) {
   k->grad.top = top, k->grad.bottom = bottom, k->grad.y = (int16_t)y, k->grad.h = (int16_t)h;
 }
 
-void gfx_rows(const uint16_t *rows, int x0, int y0, int x1, int y1) {
+void gfx_dither(uint32_t r, uint32_t g, uint32_t b, int y, uint16_t out[4]) {
+  static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+  /* (each channel in its steps, 31 or 63, and 4 bits under them) */
+  uint32_t r5 = r * 31 / 255 >> 4, g6 = g * 63 / 255 >> 4, b5 = b * 31 / 255 >> 4;
+  for (int x = 0; x < 4; x++) {
+    uint32_t t = bayer[y & 3][x];
+    uint32_t rr = (r5 >> 4) + ((r5 & 15) > t), gg = (g6 >> 4) + ((g6 & 15) > t), bb = (b5 >> 4) + ((b5 & 15) > t);
+    out[x] = (uint16_t)((rr > 31 ? 31 : rr) << 11 | (gg > 63 ? 63 : gg) << 5 | (bb > 31 ? 31 : bb));
+  }
+}
+
+void gfx_rows(const uint16_t (*rows)[4], int x0, int y0, int x1, int y1) {
   Cmd *k = add(C_ROWS, x0, y0, x1, y1, 255);
   if (k) k->rows.rows = rows, k->rows.y = (int16_t)y0;
 }
@@ -279,32 +290,30 @@ __attribute__((noinline)) static void paint_rrect(const Cmd *k, int y0, int y1) 
 
 #endif
 
-static uint32_t lerp888(uint32_t a, uint32_t b, int t, int n) {
-  uint32_t r = ((a >> 16 & 255) * (n - t) + (b >> 16 & 255) * t) / n;
-  uint32_t g = ((a >> 8 & 255) * (n - t) + (b >> 8 & 255) * t) / n;
-  uint32_t bl = ((a & 255) * (n - t) + (b & 255) * t) / n;
-  return r << 16 | g << 8 | bl;
+typedef uint32_t __attribute__((may_alias)) pair_t;   /* (the band is 4-byte aligned: gfx_init) */
+/* a row's pixels [x, x1) in the four colours of its dither, c[x & 3] */
+static inline void fill4(uint16_t *p, int x, int x1, const uint16_t c[4]) {
+  for (; x < x1 && (x & 3); x++) p[x] = c[x & 3];
+  pair_t w01 = c[0] | (uint32_t)c[1] << 16, w23 = c[2] | (uint32_t)c[3] << 16, *q = (pair_t *)(void *)(p + x);
+  for (; x + 3 < x1; x += 4, q += 2) q[0] = w01, q[1] = w23;   /* (four pixels at a time) */
+  for (; x < x1; x++) p[x] = c[x & 3];
 }
 
 __attribute__((noinline)) static void paint_vgrad(const Cmd *k, int y0, int y1) {
-  int top = k->grad.y, h = k->grad.h;
+  int top = k->grad.y, n = k->grad.h > 1 ? k->grad.h - 1 : 1;
+  uint32_t a = k->grad.top, b = k->grad.bottom, c[3];
   for (int y = y0; y < y1; y++) {
-    uint16_t c = rgb565(lerp888(k->grad.top, k->grad.bottom, y - top, h > 1 ? h - 1 : 1));
-    uint16_t *p = band + (y - by0) * SCREEN_W;
-    for (int x = k->x0; x < k->x1; x++) p[x] = c;
+    for (int s = 0; s < 3; s++)   /* (red, green, blue, with 8 bits under them) */
+      c[s] = (uint32_t)((int)(a >> (16 - 8 * s) & 255) * (n - (y - top)) + (int)(b >> (16 - 8 * s) & 255) * (y - top)) *
+             256 / (uint32_t)n;
+    uint16_t four[4];
+    gfx_dither(c[0], c[1], c[2], y, four);
+    fill4(band + (y - by0) * SCREEN_W, k->x0, k->x1, four);
   }
 }
 
-typedef uint32_t __attribute__((may_alias)) pair_t;   /* (the band is 4-byte aligned: gfx_init) */
 __attribute__((noinline)) static void paint_rows(const Cmd *k, int y0, int y1) {
-  for (int y = y0; y < y1; y++) {
-    uint16_t c = k->rows.rows[y - k->rows.y], *p = band + (y - by0) * SCREEN_W;
-    int x = k->x0, x1 = k->x1;
-    if (x & 1) p[x++] = c;
-    pair_t *q = (pair_t *)(void *)(p + x), cc = c | (uint32_t)c << 16;   /* (two pixels at a time) */
-    for (; x + 1 < x1; x += 2) *q++ = cc;
-    if (x < x1) p[x] = c;
-  }
+  for (int y = y0; y < y1; y++) fill4(band + (y - by0) * SCREEN_W, k->x0, k->x1, k->rows.rows[y - k->rows.y]);
 }
 
 /* the pixels [*x0, *x1) of a row where t = t0 + dt x stays in [lo, hi] */

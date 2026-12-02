@@ -257,7 +257,7 @@ static float scr_x(float wx) { return SX + (wx - run.cam_x) * run.cam_s; }
 static float scr_y(float wy) { return SY - (wy - run.cam_y) * run.cam_s; }
 static float wld_x(float sx) { return run.cam_x + (sx - SX) / run.cam_s; }
 
-static uint16_t sky_rows[SCREEN_H];
+static uint16_t sky_rows[SCREEN_H][4];   /* (each row's colour dithered: gfx_dither) */
 static int sky_of = -1;
 
 /* a sky's colours over n rows */
@@ -272,9 +272,9 @@ static void sky_into(int id, int n) {
     int i = (int)t;
     float f = t - (float)i;
     uint32_t a = pal[img_texel(px + i * st, 0, bits)], b = pal[img_texel(px + (i + 1 < im->h ? i + 1 : i) * st, 0, bits)];
-    int r = (int)((a & 255) * (1 - f) + (b & 255) * f), g = (int)((a >> 8 & 255) * (1 - f) + (b >> 8 & 255) * f),
-        bl = (int)((a >> 16 & 255) * (1 - f) + (b >> 16 & 255) * f);
-    sky_rows[y] = rgb565((uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)bl);
+    float r = (a & 255) * (1 - f) + (b & 255) * f, g = (a >> 8 & 255) * (1 - f) + (b >> 8 & 255) * f,
+          bl = (a >> 16 & 255) * (1 - f) + (b >> 16 & 255) * f;
+    gfx_dither((uint32_t)(r * 256), (uint32_t)(g * 256), (uint32_t)(bl * 256), y, sky_rows[y]);
   }
 }
 

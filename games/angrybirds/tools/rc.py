@@ -3,7 +3,7 @@
 Each number goes with its context (K_*): its bit length in a 5-bit tree, the two bits under its top one modelled,
 the rest as they are; a sign after a number that isn't 0. The C side (src/lvl.c) mirrors every line of this."""
 
-BITS, MOVE = 11, 5
+BITS, MOVE = 11, 4   # (4: the probabilities follow quicker, the levels and pictures being small)
 ONE = 1 << BITS
 # contexts: one set of probabilities each (CTX of them), then the angles' quarters (4 trees of 4, by the last one)
 K_COUNT, K_CAM, K_TYPE0, K_TYPE1, K_DX0, K_DX1, K_DY0, K_DY1, K_DA, K_JOINT, K_JXY, K_JIDX = range(12)
