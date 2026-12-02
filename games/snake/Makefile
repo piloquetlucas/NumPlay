@@ -6,7 +6,7 @@ CC = arm-none-eabi-gcc
 NWLINK ?= npx --yes -- nwlink@1.0.0
 BUILD_DIR = output
 SRC = src/main.c
-HEADERS = ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_text.h
+HEADERS = ../common/np_files.h ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_text.h
 
 CFLAGS = -std=c11 $(shell $(NWLINK) eadk-cflags-device)
 CFLAGS += -Os -Wall -Wextra -Wno-unused-parameter -fno-math-errno -fsingle-precision-constant
@@ -46,7 +46,9 @@ clean:
 # calculator, and as a relocatable object for the simulator build.
 .PHONY: module sim-module
 module: $(BUILD_DIR)/module.o
-$(BUILD_DIR)/module.o: $(BUILD_DIR)/main.o
+$(BUILD_DIR)/module-main.o: $(SRC) $(HEADERS) | $(BUILD_DIR)
+	$(Q) $(CC) $(CFLAGS) -DNP_MODULE=1 -c $(SRC) -o $@
+$(BUILD_DIR)/module.o: $(BUILD_DIR)/module-main.o
 	$(Q) $(CC) $(CFLAGS) -Wl,--relocatable -nostartfiles -nostdlib -Wl,-e,main -flinker-output=nolto-rel $< -o $@
 
 sim-module: $(BUILD_DIR)/sim-module.o

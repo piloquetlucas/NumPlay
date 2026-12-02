@@ -12,9 +12,12 @@
 #include <eadk.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include "../../common/epsilon_app.h"
-#include "../../common/epsilon_files.h"
+#include "../../common/np_files.h"
+#if NP_MODULE /* (the sheet packed with DEFLATE: games/common/np_inflate.h) */
+#include "../../common/np_inflate.h"
+#else
 #include "../../common/np_lz.h"
+#endif
 #include "../../common/np_text.h"
 #include "sprites.h"
 
@@ -1104,7 +1107,11 @@ static void input(uint64_t keys, uint64_t hit, uint64_t released, float dt) {
 
 int main(void) {
   np_app_begin();
+#if NP_MODULE /* (its tables, 3.3 KB, in the display's buffer, not used yet) */
+  np_inflate(sheet, sizeof sheet, SHEET_Z, sizeof SHEET_Z, (np_inflate_t *)(void *)upload);
+#else
   np_lz_unpack(SHEET_LZ, sizeof SHEET_LZ, sheet, sizeof sheet);
+#endif
   rng ^= (uint32_t)eadk_timing_millis() * 2654435761u;
   if (!rng) rng = 1;
   load_best();

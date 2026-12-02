@@ -2077,17 +2077,61 @@ static void render(void) {
 // ---------------------------------------------------------------------------
 // Persistence
 
-// (after the global register variable: this header defines functions)
+// (after the global register variable: this header defines functions; in NumPlay, the launcher's)
+#if NP_MODULE
+#include "../../common/np_files.h"
+#else
 #include "../../common/epsilon_app.h"
+#endif
 
 // The calculator keeps its files in RAM; the userland header of the running
 // firmware slot tells where. Top score, coins, the characters won and the one played go in a
 // tiny record named "crossyroad.sav", written only after the whole file system checks out
 // (one from before the characters, top score and coins, is read and replaced).
-#if (PLATFORM_DEVICE && !defined(HOST)) || defined(SAVE_TEST) || defined(NP_PORT)
-#define FS_MAGIC 0xEE0BDDBAu
 #define SAVE_LEN 20
 #define SAVE_LEN1 12
+#if NP_MODULE || (PLATFORM_DEVICE && !defined(HOST)) || defined(SAVE_TEST) || defined(NP_PORT)
+static uint32_t save_sum(uint32_t a, uint32_t b) { return (a * 2654435761u) ^ (b + 0x5A17u); }
+
+// A record's content (an old one, from before the characters, when `old`).
+static void read_save(const uint8_t *d, int old) {
+  uint32_t v[5];
+  for (int i = 0; i < 5; i++) v[i] = d[4 * i] | d[4 * i + 1] << 8 | d[4 * i + 2] << 16 | (uint32_t)d[4 * i + 3] << 24;
+  /* (coins below zero: what the prize machine left from the characters' screen before 1.24.12; they come back as 0) */
+  if (v[0] > 999999999 || (v[1] > 999999999 && v[1] < 0x80000000u)) return;
+  if (old) {
+    if (save_sum(v[0], v[1]) != v[2]) return;
+  } else if (save_sum(save_sum(v[0], v[1]), v[2] * 31u + v[3]) != v[4] || v[3] >= NCHARS || !(v[2] >> v[3] & 1)) {
+    return;
+  } else {
+    owned = v[2] | 1;
+    chr = (int)v[3];
+  }
+  top_score = (int)v[0];
+  coins = v[1] > 999999999 ? 0 : (int)v[1];
+}
+static void fill_save(uint8_t *d) {
+  uint32_t v[5] = {(uint32_t)top_score, (uint32_t)coins, owned, (uint32_t)chr, 0};
+  v[4] = save_sum(save_sum(v[0], v[1]), v[2] * 31u + v[3]);
+  for (int i = 0; i < 5; i++)
+    for (int j = 0; j < 4; j++) d[4 * i + j] = (uint8_t)(v[i] >> (8 * j));
+}
+#endif
+
+#if NP_MODULE
+// In NumPlay: the launcher's file functions (np_files.h), which check and move records as below.
+static void load_save(void) {
+  uint32_t n = 0;
+  const uint8_t *d = np_file_read(save_name, &n);
+  if (d && (n == SAVE_LEN || n == SAVE_LEN1)) read_save(d, n == SAVE_LEN1);
+}
+static NOINLINE void write_save(void) {
+  uint8_t d[SAVE_LEN];
+  fill_save(d);
+  np_file_write(save_name, d, SAVE_LEN);
+}
+#elif (PLATFORM_DEVICE && !defined(HOST)) || defined(SAVE_TEST) || defined(NP_PORT)
+#define FS_MAGIC 0xEE0BDDBAu
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -2128,27 +2172,11 @@ static void fs_locate(void) {
 }
 #endif
 
-static uint32_t save_sum(uint32_t a, uint32_t b) { return (a * 2654435761u) ^ (b + 0x5A17u); }
-
 static void load_save(void) {
   fs_locate();
   uint8_t *f;
   if (!fs_buf || !fs_walk(&f) || !f) return;
-  const uint8_t *d = f + 2 + sizeof(save_name);
-  uint32_t v[5];
-  for (int i = 0; i < 5; i++) v[i] = d[4 * i] | d[4 * i + 1] << 8 | d[4 * i + 2] << 16 | (uint32_t)d[4 * i + 3] << 24;
-  /* (coins below zero: what the prize machine left from the characters' screen before 1.24.12; they come back as 0) */
-  if (v[0] > 999999999 || (v[1] > 999999999 && v[1] < 0x80000000u)) return;
-  if (rd16(f) == 2 + sizeof(save_name) + SAVE_LEN1) {
-    if (save_sum(v[0], v[1]) != v[2]) return;
-  } else if (save_sum(save_sum(v[0], v[1]), v[2] * 31u + v[3]) != v[4] || v[3] >= NCHARS || !(v[2] >> v[3] & 1)) {
-    return;
-  } else {
-    owned = v[2] | 1;
-    chr = (int)v[3];
-  }
-  top_score = (int)v[0];
-  coins = v[1] > 999999999 ? 0 : (int)v[1];
+  read_save(f + 2 + sizeof(save_name), rd16(f) == 2 + sizeof(save_name) + SAVE_LEN1);
 }
 
 static NOINLINE void write_save(void) {
@@ -2168,11 +2196,7 @@ static NOINLINE void write_save(void) {
     memcpy(f + 2, save_name, sizeof(save_name));
     wr16(f, n);
   }
-  uint32_t v[5] = {(uint32_t)top_score, (uint32_t)coins, owned, (uint32_t)chr, 0};
-  v[4] = save_sum(save_sum(v[0], v[1]), v[2] * 31u + v[3]);
-  uint8_t *d = f + 2 + sizeof(save_name);
-  for (int i = 0; i < 5; i++)
-    for (int j = 0; j < 4; j++) d[4 * i + j] = (uint8_t)(v[i] >> (8 * j));
+  fill_save(f + 2 + sizeof(save_name));
 #ifdef NP_PORT
   np_storage_changed();
 #endif
