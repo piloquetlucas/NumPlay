@@ -269,11 +269,18 @@ static void raw_scaled(const dn_raw *p, float x, float y, float w, float h, unsi
 }
 #endif
 
+/* (the runs drawn on every row: faster than the rest of the game, which is built small) */
+#if defined(__GNUC__) && !defined(__clang__)
+#define HOT __attribute__((optimize("O2")))
+#else
+#define HOT
+#endif
 /* a row of runs (art.h), row sy of the picture as drawn, its left at screen x dx, on screen row y; k: opacity of
  * 256. A picture kept at 1 / z of its size: its row sy / z, each pixel z wide, cut at its width */
-static void rle_row(const dn_rle *p, int sy, int y, int dx, unsigned k) {
+HOT static void rle_row(const dn_rle *p, int sy, int y, int dx, unsigned k) {
   if (sy < 0 || sy >= p->h || dx >= W || dx + p->w <= 0) return;
   uint16_t *row = band + (y - top) * W;
+  const uint16_t *pal = p->pal;
   int z = p->z, end = dx + p->w < W ? dx + p->w : W;
   if (z > 1) sy /= z;
   const uint8_t *q = p->data + p->rows[sy], *e = p->data + p->rows[sy + 1];
@@ -285,23 +292,36 @@ static void rle_row(const dn_rle *p, int sy, int y, int dx, unsigned k) {
       unsigned c = *q++;
       if (c && x + n > 0) {
         int a = x < 0 ? 0 : x, b = x + n > end ? end : x + n;
-        uint16_t col = p->pal[c];
+        uint16_t col = pal[c];
         if (k >= 256) for (int i = a; i < b; i++) row[i] = col;
         else for (int i = a; i < b; i++) row[i] = mix(row[i], col, k);
       }
       x += n;
     } else {
       int n = (int)t + 1;
-      if (x + n * z > 0)
+      if (z == 1 && k >= 256 && x >= 0 && x + n <= end) {
+        /* (the most common: pixels of their own, on the screen, opaque) */
+        uint16_t *o = row + x;
+        for (int i = 0; i + 1 < n; i += 2) {
+          unsigned v = q[i >> 1], c0 = v >> 4, c1 = v & 15;
+          if (c0) o[i] = pal[c0];
+          if (c1) o[i + 1] = pal[c1];
+        }
+        if (n & 1) {
+          unsigned c0 = q[n >> 1] >> 4;
+          if (c0) o[n - 1] = pal[c0];
+        }
+      } else if (x + n * z > 0) {
         for (int i = 0; i < n; i++) {
           unsigned c = i & 1 ? q[i >> 1] & 15 : q[i >> 1] >> 4;
           int a = x + i * z, b = a + z;
           if (!c || b <= 0) continue;
           if (a < 0) a = 0;
           if (b > end) b = end;
-          uint16_t col = p->pal[c];
+          uint16_t col = pal[c];
           for (int xx = a; xx < b; xx++) row[xx] = k >= 256 ? col : mix(row[xx], col, k);
         }
+      }
       q += (n + 1) / 2;
       x += n * z;
     }
@@ -311,21 +331,32 @@ static void rle_row(const dn_rle *p, int sy, int y, int dx, unsigned k) {
 /* a row of runs decoded to colour indices, at the size drawn (for scaled pictures and the ground) */
 static uint8_t idx[1280];
 static void rle_decode(const dn_rle *p, int sy) {
-  int z = p->z;
+  int z = p->z, w = p->w;
   if (z > 1) sy /= z;
   const uint8_t *q = p->data + p->rows[sy], *e = p->data + p->rows[sy + 1];
   int x = 0;
-  while (q < e && x < p->w) {
+  while (q < e && x < w) {
     unsigned t = *q++;
     if (t >= 128) {
       int n = ((int)t - 127) * z;
-      unsigned c = *q++;
-      for (int i = 0; i < n && x < p->w; i++) idx[x++] = (uint8_t)c;
+      if (n > w - x) n = w - x;
+      memset(idx + x, *q++, (size_t)n);
+      x += n;
     } else {
       int n = (int)t + 1;
-      for (int j = 0; j < n && x < p->w; j++) {
-        uint8_t c = (uint8_t)(j & 1 ? q[j >> 1] & 15 : q[j >> 1] >> 4);
-        for (int r = 0; r < z && x < p->w; r++) idx[x++] = c;
+      if (z == 1 && n <= w - x) {
+        uint8_t *o = idx + x;
+        for (int j = 0; j + 1 < n; j += 2) {
+          unsigned v = q[j >> 1];
+          o[j] = (uint8_t)(v >> 4), o[j + 1] = (uint8_t)(v & 15);
+        }
+        if (n & 1) o[n - 1] = (uint8_t)(q[n >> 1] >> 4);
+        x += n;
+      } else {
+        for (int j = 0; j < n && x < w; j++) {
+          uint8_t c = (uint8_t)(j & 1 ? q[j >> 1] & 15 : q[j >> 1] >> 4);
+          for (int r = 0; r < z && x < w; r++) idx[x++] = c;
+        }
       }
       q += (n + 1) / 2;
     }
@@ -1235,6 +1266,13 @@ static void scene(void) {
 
 void dn_draw(const dn_view *v, dn_push_fn push) {
   V = v, R = v->run;
+  /* the pictures this screen shows, unpacked if they aren't (unpack.c) */
+  dn_art_start();
+  dn_art_land(R->land);
+  if ((v->screen == V_SHOP || v->screen == V_BUY) && v->shop_cat == SHOP_LANDS) {
+    dn_art_cards();
+    if (v->screen == V_BUY) dn_art_preview(v->shop_sel);
+  }
   zoom = R->zoom, camx = R->x - 150 / zoom, camy = R->cam_y;
   shake_x = shake_y = 0;
   if (R->shake_t) {   /* camera.shake(0.01, 100): up to 9 points each way */

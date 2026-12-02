@@ -669,6 +669,8 @@ static void pictures(void) {
   int n = (int)(sizeof rle_sums / sizeof rle_sums[0]), g = (int)(sizeof glyph_sums / sizeof glyph_sums[0]);
   for (int i = 0; i < n; i++) {
     const dn_rle *p = rle_sums[i].p;
+    dn_art_of(p);   /* (its landscape, the cards or its preview unpacked) */
+    CHECK(p->rows && p->data, "picture %d unpacked", i);
     CHECK(p->w == rle_sums[i].w && p->h == rle_sums[i].h && p->z >= 1 && p->z <= 3 && p->w <= sizeof row, "picture %d", i);
     uint32_t f = 2166136261u;
     for (int y = 0; y < p->h; y++) {
@@ -701,7 +703,20 @@ static void pictures(void) {
   /* the masks drawn scaled keep their size on the screen */
   CHECK(art_guide.w * art_guide.z >= 178 && art_cat_balls.w * art_cat_balls.z == 40 && art_crown.z == 1 && art_lock.z == 1,
         "masks");
-  printf("pictures: %d of runs read and drawn row by row as tools/shrink.py made them, %d glyphs\n", n, g);
+  /* the small pictures' pixels unpacked as they were */
+  dn_art_start();
+  uint32_t f = 2166136261u;
+  for (unsigned k = 0; k < sizeof art_ram; k++) f = fnv(f, art_ram[k]);
+  CHECK(f == RAM_SUM, "the small pictures' pixels");
+  /* each picture's runs fill the room tools/shrink.py left for them, exactly */
+  for (int k = 0; k < DN_PACKED; k++) {
+    const dn_rle *p = art_packed[k].p;
+    dn_art_of(p);
+    int h = (p->h + p->z - 1) / p->z;
+    unsigned need = 2u * (unsigned)(h + 1) + p->rows[h];
+    CHECK(need + (need & 1) == art_packed[k].ram, "picture %d's runs: %u bytes for %u", k, need, art_packed[k].ram);
+  }
+  printf("pictures: %d of runs unpacked, read and drawn row by row as tools/shrink.py made them, %d glyphs\n", n, g);
 }
 
 int main(int argc, char **argv) {

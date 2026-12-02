@@ -111,9 +111,45 @@ static void buy(void) {
   save();
 }
 
+#ifdef PERF_BENCH
+/* (measuring builds only: make EXTRA=-DPERF_BENCH rides each landscape the same way, its frames' drawing timed: the
+ * first one, which unpacks the landscape, and the others) */
+__attribute__((used, externally_visible)) uint32_t perf_land_ms[7], perf_land_frames[7], perf_land_first[7];
+static void perf_bench(void) {
+  memset(&view, 0, sizeof view);
+  view.screen = V_PLAY;
+  for (int land = 0; land < 7; land++) {
+    dn_new(&run, 12345, 5, (uint8_t)land);
+    for (int i = 0; i < 90; i++) dn_step(&run, false, false);
+    dn_start(&run);
+    for (int i = 0; i < 20; i++) dn_step(&run, false, false);
+    dn_step(&run, true, true);
+    for (int f = 0; f < 900 && run.alive; f++) {
+      bool hold = (f / 45) % 2 == 0;
+      dn_step(&run, hold, hold && f % 45 == 0);
+      if (f % 2) continue;
+      sync_view(0);
+      uint32_t t0 = plat_millis();
+      dn_draw(&view, plat_push);
+      uint32_t dt = plat_millis() - t0;
+      if (!f) perf_land_first[land] = dt;
+      else perf_land_ms[land] += dt, perf_land_frames[land]++;
+    }
+  }
+}
+#endif
+
 int main(void) {
   plat_begin();
+#ifdef PERF_BENCH
+  perf_bench();
+  for (;;) plat_sleep(1000);   /* (tools/emu.py reads the times) */
+#endif
   bool resumed = save_load(&prof, &run);
+#ifdef PERF_LAND
+  /* (measuring builds only: make EXTRA=-DPERF_LAND=n rides landscape n) */
+  prof.land = PERF_LAND, prof.lands |= (uint8_t)(1u << PERF_LAND), resumed = false;
+#endif
   rng = plat_random() ^ prof.runs * 0x9E3779B9u;
   if (!rng) rng = 1;
   if (resumed) {
