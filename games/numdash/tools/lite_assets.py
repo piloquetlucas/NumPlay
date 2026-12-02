@@ -15,7 +15,9 @@ files hold a second set, from the same pictures:
 - sprites of at least HALF_AREA pixels (not the glyphs) and the glyphs of
   the HALF_FONTS stored at half their size in both directions (FMT_HALF),
   each stored pixel the palette colour nearest to the 2 x 2 it covers: gfx.c
-  draws them at their full size (the glyphs smoothed).
+  draws them at their full size (the glyphs smoothed); but the FULL ones,
+  what is on the screen all through a level (the player's icons, the blocks,
+  the spikes, the orbs and the pads), kept at their full size.
 
   python3 tools/lite_assets.py
 """
@@ -32,6 +34,15 @@ sys.path.insert(0, str(ROOT.parents[1] / 'tools'))
 from share import share  # noqa: E402
 
 HALF_AREA = 0            # sprites this big (w x h) or bigger are stored at half size
+# but these (src/assets*.h names), at their full size: sharp where the eye is, for a few kilobytes
+FULL = set('''SPR_CUBE1_P SPR_CUBE1_S SPR_SHIP1_P SPR_SHIP1_S SPR_BALL1_P SPR_BALL1_S SPR_UFO1_P SPR_UFO1_S
+SPR_UFO1_DOME SPR_WAVE1_P SPR_WAVE1_S SPR_ROBOT1_P SPR_ROBOT1_S SPR_SPIDER1_P SPR_SPIDER1_S SPR_SWING1_P
+SPR_SWING1_S SPR_BLOCK SPR_GRID_T SPR_GRID_TL SPR_GRID_C SPR_GRID_NONE SPR_GRID_LTR SPR_GRID_LR SPR_GLOW_ALL
+SPR_GLOW_T SPR_GLOW_TL SPR_GLOW_C SPR_GLOW_LTR SPR_GLOW_LR SPR_SPIKE SPR_SPIKE_MED SPR_SPIKE_SMALL SPR_GLOW_SPIKE
+SPR_GLOW_SPIKE_MED SPR_GLOW_SPIKE_SMALL SPR_ORB_YELLOW SPR_ORB_BLUE SPR_ORB_PINK SPR_GLOW_ORB_YELLOW
+SPR_GLOW_ORB_BLUE SPR_GLOW_ORB_PINK SPR_PAD_YELLOW SPR_PAD_BLUE SPR_PAD_PINK SPR_GLOW_PAD_YELLOW SPR_GLOW_PAD_BLUE
+SPR_GLOW_PAD_PINK SPR_COIN0 SPR_COIN1 SPR_COIN2 SPR_COIN3 SPR_PIT0 SPR_PIT1 SPR_PIT2 SPR_SLAB0 SPR_SLAB1 SPR_SLAB2
+SPR_SLAB3 SPR_PLANK SPR_GLOW_PLANK SPR_DSPIKES3 SPR_DSPIKES4 SPR_CHAIN SPR_ROD1 SPR_ROD2 SPR_ROD3 SPR_ROD_BALL'''.split())
 HALF_FONTS = ('huge', 'big')   # and the glyphs of these fonts (tools/fonts.py)
 FMT_HALF = 4             # gfx.h
 # sprites the code reaches by arithmetic on another's id (menu.c: the difficulty faces)
@@ -162,7 +173,7 @@ def grey_palette(lum, a):
     return idx, rgb + [0] * (16 - len(rgb)), al + [0] * (16 - len(al))
 
 
-def lite(st, keep, glyphs, half_glyphs):
+def lite(st, keep, glyphs, half_glyphs, full=()):
     """-> (sprite rows, palettes rgb, palettes alpha, blob) of the lite set"""
     pals_rgb, pals_a, pal_key = [], [], {}
 
@@ -180,7 +191,7 @@ def lite(st, keep, glyphs, half_glyphs):
             rows.append([0, 0, 0, 0, 2, 0, None])
             datas.append(b'')
             continue
-        half = (i not in glyphs and w * h >= HALF_AREA) or i in half_glyphs
+        half = (i not in glyphs and i not in full and w * h >= HALF_AREA) or i in half_glyphs
         idx, prgb, pa, f = st.pixels(i)
         key = (off, w, h, fmt, half)
         if f == 1:
@@ -264,7 +275,8 @@ def main():
         k = {i - base for i in keep if base <= i < base + len(st.sprites)}
         g = {i - base for i in glyphs if base <= i < base + len(st.sprites)}
         hg = {i - base for i in half_glyphs if base <= i < base + len(st.sprites)}
-        rows, pr, pa, blob = lite(st, k, g, hg)
+        fl = {gid(n) - base for n in FULL if base <= gid(n) < base + len(st.sprites)}
+        rows, pr, pa, blob = lite(st, k, g, hg, fl)
         write(st, rows, pr, pa, blob)
         total += len(blob)
         print('%s: %d of %d sprites, %d half size, blob %d -> %d bytes, %d palettes' % (
