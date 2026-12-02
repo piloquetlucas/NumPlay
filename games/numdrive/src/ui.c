@@ -183,6 +183,26 @@ void viewfinder_draw(uint16_t *px, int y, int n, int t) {
 #define BH 30
 static uint8_t (*blur)[BW][3]; /* allocated from the level arena when a menu first opens */
 
+/* the captured background softened: two separable box passes (not inlined: its table is not on the stack while
+ * render_strip draws) */
+static __attribute__((noinline)) void blur_soften(void) {
+  uint8_t t[BH][BW][3];
+  for (int pass = 0; pass < 2; pass++) {
+    for (int y = 0; y < BH; y++)
+      for (int x = 0; x < BW; x++)
+        for (int k = 0; k < 3; k++) {
+          int a = x > 0 ? x - 1 : 0, b2 = x < BW - 1 ? x + 1 : BW - 1;
+          t[y][x][k] = (uint8_t)((blur[y][a][k] + 2 * blur[y][x][k] + blur[y][b2][k]) >> 2);
+        }
+    for (int y = 0; y < BH; y++)
+      for (int x = 0; x < BW; x++)
+        for (int k = 0; k < 3; k++) {
+          int a = y > 0 ? y - 1 : 0, b2 = y < BH - 1 ? y + 1 : BH - 1;
+          blur[y][x][k] = (uint8_t)((t[a][x][k] + 2 * t[y][x][k] + t[b2][x][k]) >> 2);
+        }
+  }
+}
+
 void ui_capture_background(void) {
   static uint16_t acc[BW][3];
   static int blur_level = -1;
@@ -215,22 +235,7 @@ void ui_capture_background(void) {
       }
     }
   }
-  /* soften: two separable box passes */
-  uint8_t t[BH][BW][3];
-  for (int pass = 0; pass < 2; pass++) {
-    for (int y = 0; y < BH; y++)
-      for (int x = 0; x < BW; x++)
-        for (int k = 0; k < 3; k++) {
-          int a = x > 0 ? x - 1 : 0, b2 = x < BW - 1 ? x + 1 : BW - 1;
-          t[y][x][k] = (uint8_t)((blur[y][a][k] + 2 * blur[y][x][k] + blur[y][b2][k]) >> 2);
-        }
-    for (int y = 0; y < BH; y++)
-      for (int x = 0; x < BW; x++)
-        for (int k = 0; k < 3; k++) {
-          int a = y > 0 ? y - 1 : 0, b2 = y < BH - 1 ? y + 1 : BH - 1;
-          blur[y][x][k] = (uint8_t)((t[a][x][k] + 2 * t[y][x][k] + t[b2][x][k]) >> 2);
-        }
-  }
+  blur_soften();
 }
 
 /* one screen row of the blurred background, columns [x0, x1) */

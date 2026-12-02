@@ -293,6 +293,27 @@ static bool ray_shape(const Shape *s, vec3 o, vec3 d, float *best) {
   return hit;
 }
 
+/* phys_raycast_ex's first look at the objects from i on: the first that may collide and is not far from the
+ * segment's box (smin, smax: the sphere round its bounds misses then too; only when `test`), or nobj. A loop of its
+ * own, so that the many objects it passes over take few instructions each. */
+typedef struct {
+  vec3 smin, smax;
+  bool test;
+} RayBox;
+static __attribute__((noinline)) int ray_next(int i, int ignore, const RayBox *rb) {
+  for (; i < nobj; i++) {
+    const Obj *ob = &objs[i];
+    if (!(ob->flags & OF_COLLIDE) || (ob->flags & OF_DEAD) || i == ignore) continue;
+    float reach = obj_reach(ob) + 0.04f;
+    if (reach > 0.04f && rb->test &&
+        (ob->pos.x < rb->smin.x - reach || ob->pos.x > rb->smax.x + reach || ob->pos.y < rb->smin.y - reach ||
+         ob->pos.y > rb->smax.y + reach || ob->pos.z < rb->smin.z - reach || ob->pos.z > rb->smax.z + reach))
+      continue;
+    return i;
+  }
+  return nobj;
+}
+
 bool phys_raycast_ex(vec3 from, vec3 to, vec3 *hit, int *obj, int ignore) {
   float best = 1.0f;
   int bo = -1;
@@ -300,14 +321,9 @@ bool phys_raycast_ex(vec3 from, vec3 to, vec3 *hit, int *obj, int ignore) {
   float sl = vdot(seg, seg), isl = sl > 1e-12f ? 1.0f / sl : 0;
   vec3 smin = v3(fminf(from.x, to.x), fminf(from.y, to.y), fminf(from.z, to.z));
   vec3 smax = v3(fmaxf(from.x, to.x), fmaxf(from.y, to.y), fmaxf(from.z, to.z));
-  for (int i = 0; i < nobj; i++) {
+  RayBox rb = {smin, smax, sl < 1e30f};
+  for (int i = 0; (i = ray_next(i, ignore, &rb)) < nobj; i++) {
     Obj *ob = &objs[i];
-    if (!(ob->flags & OF_COLLIDE) || (ob->flags & OF_DEAD) || i == ignore) continue;
-    /* far from the segment's box: the sphere below misses too */
-    float reach = obj_reach(ob) + 0.04f;
-    if (reach > 0.04f && sl < 1e30f && (ob->pos.x < smin.x - reach || ob->pos.x > smax.x + reach || ob->pos.y < smin.y - reach ||
-                          ob->pos.y > smax.y + reach || ob->pos.z < smin.z - reach || ob->pos.z > smax.z + reach))
-      continue;
     /* quick reject: the segment misses the sphere around the object's bounds */
     const Shape *sh = ob->shape;
     vec3 lo = vsub(sh->bmin, sh->origin), hi = vsub(sh->bmax, sh->origin);

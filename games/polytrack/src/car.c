@@ -89,7 +89,7 @@ static int norders;
 
 int car_checkpoints(void) { return norders; }
 
-static void hull_setup(void) {
+PT_COLD static void hull_setup(void) {
   for (int i = 0; i < PT_HULL_N; i++) hull[i] = V3(pt_hull[i][0], pt_hull[i][1] + CAR_MASS_OFFSET, pt_hull[i][2]);
   hull_lo = hull_hi = hull[0];
   for (int i = 1; i < PT_HULL_N; i++) {
@@ -164,7 +164,7 @@ static void update_wheel_ws(car_t *c, wheel_t *w, int i) {
   w->axle = mrow(&c->basis, V3(-1.0f, 0.0f, 0.0f));
 }
 
-void car_reset(car_t *c) {
+PT_COLD void car_reset(car_t *c) {
   static int setup;
   if (!setup) hull_setup(), setup = 1;
   memset(c, 0, sizeof *c);
@@ -204,7 +204,7 @@ static void cache_refresh(car_t *c) {
   box8_fill(c);
 }
 
-void car_cache_rebuild(car_t *c) {
+PT_COLD void car_cache_rebuild(car_t *c) {
   /* the same triangles, in the same order, as when the cache was last filled (for a state put back) */
   if (!c->cache_ok) return;
   v3 h = V3(5.0f, 5.0f, 5.0f);

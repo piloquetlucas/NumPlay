@@ -182,6 +182,8 @@ static void time_box(int x, int y, int w, int slope, const char *title, const ch
 }
 
 static void hud(void) {
+  /* (nothing of it between the hints, at most 34 to 72, and the times, from 188) */
+  if (gfx_y0 >= 72 && gfx_y1 <= 188) return;
   const car_t *c = CAR;
   char s[40], s2[40], s3[40];
   int track = F->p.track;

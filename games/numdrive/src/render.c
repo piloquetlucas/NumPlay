@@ -1,5 +1,6 @@
 /* Strip-based z-buffered renderer for Fancade voxel objects (orthographic camera). */
-#pragma GCC optimize ("O2")  /* (drawn every frame: fast, while the rest of the game is built small) */
+/* (what draws each pixel or each voxel face is built fast, HOT; the rest, small, as the rest of the game) */
+#define HOT __attribute__((optimize("O2")))
 #include <string.h>
 #include <math.h>
 #ifdef HOST
@@ -36,7 +37,7 @@ typedef uint32_t __attribute__((may_alias)) u32a;
 static int strip_y0, strip_y1; /* current strip rows [y0, y1) */
 static int clip_x0, clip_x1;
 /* the size the world is drawn at, and its strips' height: the screen's, or half of it each way on the slow
- * calculators (render_frame: each pixel is then pushed as 2 x 2) */
+ * calculators (render_frame: the picture is then made twice as big, frame_half) */
 static uint8_t half; /* (in bss: 1 while render_frame draws at half size) */
 #define rw (SCREEN_W >> half)
 #define rh (SCREEN_H >> half)
@@ -326,7 +327,7 @@ static bool raster_rows_fx(int y0, int y1, float X0, float Y0, const PInv *pi, f
 #endif
 
 /* Rasterise the rows y0 <= y < y1 (quad_rows) of the parallelogram with corner (X0, Y0) and a planar depth. */
-static void raster(int y0, int y1, float X0, float Y0, const PInv *pi, float z0, float zx, float zy, uint16_t color) {
+HOT static void raster(int y0, int y1, float X0, float Y0, const PInv *pi, float z0, float zx, float zy, uint16_t color) {
 #if NP_SOFT_FLOAT
   if (pi->isx != 0 && pi->itx != 0 && !fl_on && raster_rows_fx(y0, y1, X0, Y0, pi, z0, zx, zy, color)) return;
 #endif
@@ -412,7 +413,7 @@ typedef struct {
   uint8_t nvf, vf[6];
 } ObjFaces;
 
-static void setup_xf(const Obj *o, ObjFaces *of) {
+HOT static void setup_xf(const Obj *o, ObjFaces *of) {
   const Shape *s = o->shape;
   vec3 ax[3] = {qrot(o->rot, v3(1, 0, 0)), qrot(o->rot, v3(0, 1, 0)), qrot(o->rot, v3(0, 0, 1))};
   for (int k = 0; k < 3; k++) {
@@ -480,7 +481,7 @@ static void setup_xf(const Obj *o, ObjFaces *of) {
   if (!xf.ident) memset(xf.colok, 0, sizeof xf.colok);
 }
 
-static uint16_t face_color(int pal, int f) {
+static inline __attribute__((always_inline)) uint16_t face_color(int pal, int f) {
   int i = pal * 6 + f;
   if (xf.ident) {
     if (!(axis_ok[i >> 3] & (1 << (i & 7)))) {
@@ -503,7 +504,7 @@ static uint16_t face_color(int pal, int f) {
 static const float inv_n[9] = {0, 1, 0.5f, 1.0f / 3, 0.25f, 0.2f, 1.0f / 6, 1.0f / 7, 0.125f};
 
 /* part pi of the object; `culled`: already known to reach the strip (draw_object's cache) */
-static void draw_part(const Shape *s, int pi, bool culled, const ObjFaces *of) {
+HOT static void draw_part(const Shape *s, int pi, bool culled, const ObjFaces *of) {
   uint32_t k = s->key[pi];
   const Block *b = blocks[s->blk[pi]];
   int cx = PK_X(k) * 8, cy = PK_Y(k) * 8, cz = PK_Z(k) * 8, comp = PK_C(k);
@@ -587,7 +588,7 @@ static uint8_t *pc_base;
 static uint32_t pc_avail, pc_used;
 
 
-static void draw_object(Obj *ob, RObj *o) {
+HOT static void draw_object(Obj *ob, RObj *o) {
   ObjFaces of;
   setup_xf(ob, &of);
   const Shape *s = ob->shape;
@@ -928,7 +929,7 @@ void render_prepare(int rx0, int rx1) {
 uint16_t *render_buffer(void) { return cbuf; }
 
 /* the strip's rows [sy, sy + n), columns [x0, x1), into cbuf (rows of rw pixels), with `depth` for its depth */
-static __attribute__((noinline)) void strip_draw(int sy, int n, int x0, int x1, uint16_t *depth) {
+HOT static __attribute__((noinline)) void strip_draw(int sy, int n, int x0, int x1, uint16_t *depth) {
   zbuf = depth;
   strip_y0 = sy;
   strip_y1 = sy + n;
@@ -957,40 +958,81 @@ static __attribute__((noinline)) void strip_draw(int sy, int n, int x0, int x1, 
   zbuf = NULL;
 }
 
-uint16_t *render_strip(int sy, int n, int x0, int x1) {
+__attribute__((noinline)) uint16_t *render_strip(int sy, int n, int x0, int x1) {
   uint16_t depth[SCREEN_W * STRIP_H] __attribute__((aligned(4)));
   strip_draw(sy, n, x0, x1, depth);
   return cbuf;
 }
 
-/* m rows of SCREEN_W / 2 pixels made twice as wide and tall: 2 * m screen rows (d) */
-void render_upscale2(const uint16_t *s, uint16_t *d, int m) {
-  for (; m > 0; m--, s += SCREEN_W / 2, d += 2 * SCREEN_W) {
-    const u32a *a = (const u32a *)s;
-    u32a *o = (u32a *)d, *o2 = (u32a *)(d + SCREEN_W);
-    for (int x = 0; x < SCREEN_W / 4; x++) {
-      uint32_t p = a[x], lo = p & 0xFFFF, hi = p >> 16;
-      lo |= lo << 16;
-      hi |= hi << 16;
-      o[2 * x] = o2[2 * x] = lo;
-      o[2 * x + 1] = o2[2 * x + 1] = hi;
+/* one row of SCREEN_W / 2 pixels made twice as wide and tall (two screen rows o0, o1) the Scale2x way: where the
+ * pixels above and below differ and so do those left and right, each corner of the 2 x 2 takes the colour of the
+ * two neighbours meeting there when they are the same. The world's slanting edges come out in steps half as big
+ * as plain doubling's, flat areas stay as they are. `up`, `dn`: the rows above and below (the row itself at the
+ * picture's top and bottom). */
+/* (a pixel e of the row, d and f left and right of it, u and v above and below: its 2 x 2, top two in *p, bottom
+   two in *q) */
+static inline __attribute__((always_inline)) void s2x_px(uint32_t d, uint32_t e, uint32_t f, uint32_t u, uint32_t v,
+                                                         uint32_t *p, uint32_t *q) {
+  if (u != v && d != f) {
+    *p = (d == u ? d : e) | (u == f ? f : e) << 16;
+    *q = (d == v ? d : e) | (v == f ? f : e) << 16;
+  } else {
+    *p = *q = e | e << 16;
+  }
+}
+HOT static __attribute__((noinline)) void scale2x_row(const uint16_t *up, const uint16_t *s, const uint16_t *dn,
+                                                  uint16_t *o0, uint16_t *o1) {
+  u32a *a = (u32a *)o0, *b = (u32a *)o1;
+  const u32a *U = (const u32a *)up, *V = (const u32a *)dn, *E = (const u32a *)s, *end = E + SCREEN_W / 4 - 1;
+  uint32_t d = s[0]; /* the pixel left of the pair */
+  for (;; a += 2, b += 2) {
+    uint32_t e2 = *E++, u2 = *U++, v2 = *V++;
+    if (u2 == v2) {
+      /* (above and below the same for both: plain doubling, the flat areas) */
+      uint32_t lo = (e2 & 0xFFFF) | e2 << 16, hi = (e2 & 0xFFFF0000u) | e2 >> 16;
+      a[0] = b[0] = lo;
+      a[1] = b[1] = hi;
+      d = e2 >> 16;
+      if (E > end) break;
+      continue;
     }
+    uint32_t lo = e2 & 0xFFFF, hi = e2 >> 16, nx = E > end ? hi : *E & 0xFFFF, p, q;
+    s2x_px(d, lo, hi, u2 & 0xFFFF, v2 & 0xFFFF, &p, &q);
+    a[0] = p, b[0] = q;
+    s2x_px(lo, hi, nx, u2 >> 16, v2 >> 16, &p, &q);
+    a[1] = p, b[1] = q;
+    d = hi;
+    if (E > end) break;
   }
 }
 
 /* the slow calculators' frame: the world drawn at half size (rw x rh, render_frame), in strips of rsh rows, each
- * turned into screen rows STRIP_H at a time for post and the screen. `buf`: the strip's depth, then those rows
- * (not inlined: in the place render_strip's depth takes) */
+ * turned into screen rows STRIP_H at a time (scale2x_row) for post and the screen. A strip's last row waits for the
+ * next strip's first (the row below it), kept with the one above it in `keep`. `buf`: the strip's depth, then those
+ * screen rows (not inlined: in the place render_strip's depth takes) */
 static __attribute__((noinline)) void frame_half(void (*post)(uint16_t *px, int y, int n)) {
   uint16_t buf[SCREEN_W * STRIP_H] __attribute__((aligned(4)));
+  uint16_t keep[2][SCREEN_W / 2] __attribute__((aligned(4)));
   for (int sy = 0; sy < rh; sy += rsh) {
-    int n = rh - sy < rsh ? rh - sy : rsh;
+    int n = rh - sy < rsh ? rh - sy : rsh, end = sy + n < rh ? n - 1 : n;
     strip_draw(sy, n, 0, rw, buf);
-    for (int r = 0; r < n; r += STRIP_H / 2) {
-      int m = n - r < STRIP_H / 2 ? n - r : STRIP_H / 2;
-      render_upscale2(cbuf + r * rw, buf, m);
+    /* (rows -1 and -2 of the strip: the previous one's last two, kept) */
+#define ROW(i) ((i) >= 0 ? cbuf + (i) * rw : keep[2 + (i)])
+    for (int r = sy ? -1 : 0; r < end;) {
+      int m = end - r < STRIP_H / 2 ? end - r : STRIP_H / 2;
+      for (int i = 0; i < m; i++) {
+        int k = r + i;
+        const uint16_t *up = sy + k > 0 ? ROW(k - 1) : ROW(k), *dn = sy + k + 1 < rh ? ROW(k + 1) : ROW(k);
+        scale2x_row(up, ROW(k), dn, buf + 2 * i * SCREEN_W, buf + (2 * i + 1) * SCREEN_W);
+      }
       if (post) post(buf, 2 * (sy + r), 2 * m);
       plat_push(0, 2 * (sy + r), SCREEN_W, 2 * m, buf);
+      r += m;
+    }
+#undef ROW
+    if (end < n) {
+      memcpy(keep[0], cbuf + (n - 2) * rw, sizeof keep[0]);
+      memcpy(keep[1], cbuf + (n - 1) * rw, sizeof keep[1]);
     }
   }
 }

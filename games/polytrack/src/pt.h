@@ -12,6 +12,8 @@ typedef struct { v3 r[3]; } m3;     /* rows */
 
 #define PT_PI 3.14159265f
 #define PT_HALF_PI 1.57079633f
+/* (run once at a load or a reset: built small, in the files the rest of which is built fast) */
+#define PT_COLD __attribute__((cold))
 
 static inline v3 V3(float x, float y, float z) { v3 v = {x, y, z}; return v; }
 static inline v3 vadd(v3 a, v3 b) { return V3(a.x + b.x, a.y + b.y, a.z + b.z); }

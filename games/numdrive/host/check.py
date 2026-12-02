@@ -83,7 +83,7 @@ r = run(0, 1500, ND_KEYS="RIGHT:0:1500")
 check("First Gear, gas held", r[0] == "WIN", f"{r[0] or 'no end'} at frame {r[1]}")
 
 
-# the slow calculators' frames (ND_SLOW: as on an N0110, the world drawn at half size and pushed as 2 x 2 pixels,
+# the slow calculators' frames (ND_SLOW: as on an N0110, the world drawn at half size and made twice as big, Scale2x,
 # the HUD at full size): the same picture as the full size one, drawing leaves the game as it was, and random keys
 # never crash it
 def frames(level, shots, frames, **env):
@@ -109,7 +109,8 @@ for lv, keys in ((0, "RIGHT:0:400"), (12, "RIGHT:0:400"), (30, "RIGHT:0:400")):
     half, oh = frames(lv, (40, 70), 400, ND_KEYS=keys, ND_SLOW="1")
     outcomes.append((lv, run(lv, 400, ND_KEYS=keys), of, oh))
     for a, b in zip(full, half):
-        # below the HUD's top band: whole 2 x 2 blocks, and each block about the average of the full size one's
+        # below the HUD's top band: whole 2 x 2 blocks but at the edges (render.c, scale2x_row: their corners take a
+        # neighbour's colour), and each block about the average of the full size one's
         blocks = same = 0
         diff = 0
         for y in range(40, 240, 2):
@@ -121,7 +122,7 @@ for lv, keys in ((0, "RIGHT:0:400"), (12, "RIGHT:0:400"), (30, "RIGHT:0:400")):
                 diff += sum(abs(avg[k] - q[0][k]) for k in range(3)) / 3
         diff /= blocks
         worst = max(worst, diff)
-        if same < 0.97 * blocks or diff > 12:
+        if same < 0.85 * blocks or diff > 12:
             bad.append((lv, f"{same}/{blocks} blocks, mean difference {diff:.1f}"))
 check("half size frames", not bad, f"2 x 2 pixels, mean difference from the full size frames {worst:.1f} of 255"
       + (f", failed: {bad}" if bad else ""))
