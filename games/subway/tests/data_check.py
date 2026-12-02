@@ -3,10 +3,11 @@
 
 - textures: 16 colours, two texels a byte (px holds w*h/2 bytes), sh of 0..3, every texel's colour in the palette,
   and the average colour where the renderer looks for it (index 0, or 1 when index 0 is clear);
-- baked models: their faces' corners add up to their corners, each face has 3 to 8 corners, a picture that is kept;
-- clips: nframes * nbones turns (x, y, z with x^2 + y^2 + z^2 <= 127^2), nframes * nmove places, moving bones in range;
+- baked models: their faces' corners add up to their corners (a parallelogram's last left out), each face has 3 to 8
+  corners, a picture that is kept;
+- clips: the still bones' turns, then nframes * nturn (x, y, z with x^2 + y^2 + z^2 <= 127^2), nframes * nmove places, moving bones in range;
 - models: each part's triangles name corners of the part, corners' bones are skin bones, bind matrices of 12;
-- buttons (Slice): 16 colours and alphas, w*h/2 bytes of pixels; the logo's runs make up its rows.
+- buttons (Slice): 16 colours and alphas, w*h/2 bytes of pixels; each picture's pixels and runs make up its rows.
 
 Usage: data_check.py [src/data.c]"""
 import sys
@@ -40,6 +41,7 @@ for t in kept:
     used = {b & 15 for b in px} | {b >> 4 for b in px}
     check(max(used) < 16, f"{t}: index out of range")
     check(pal[1 if clear else 0] != 0 or not clear, f"{t}: no average colour")
+    check(not clear or (pal[0] == 0 and all(pal[1:])), f"{t}: see-through, its hole's colour not the only 0")
 ntex = sum(1 for d in order if defs[d].ctype == "Texture")
 print(f"textures: {len(kept)} checked")
 
@@ -47,12 +49,20 @@ nb = 0
 for n in order:
     d = defs[n]
     if d.ctype == "BModel":
-        fn, cn, nf, ti = d.values()[:4]
+        fn, avgn, cn, nf, ti = d.values()[:5]
         f, c = vals(fn), vals(cn)
-        counts = f[1::2]
-        check(len(f) == 2 * nf, f"{n}: {len(f) // 2} faces for {nf}")
-        check(sum(counts) * 5 == len(c), f"{n}: faces' corners {sum(counts)} for {len(c) // 5}")
-        check(all(3 <= k <= 8 for k in counts), f"{n}: a face of {min(counts)}..{max(counts)} corners")
+        counts = [k & 15 for k in f]
+        stored = [(k & 15) - (k >> 7) for k in f]
+        check(len(f) == nf and len(vals(avgn)) == nf, f"{n}: {len(f)} faces for {nf}")
+        check(sum(stored) * 5 == len(c), f"{n}: faces' corners {sum(stored)} for {len(c) // 5}")
+        check(all(3 <= k <= 8 for k in counts) and all(k & 0x70 == 0 and (k < 0x80 or k == 0x84) for k in f),
+              f"{n}: a face of {min(counts)}..{max(counts)} corners")
+        at = 0
+        for k in f:   # (a parallelogram's last corner, from the others: in the picture too)
+            if k & 0x80:
+                q = [c[5 * (at + i):5 * (at + i) + 5] for i in range(3)]
+                check(all(0 <= q[0][j] + q[2][j] - q[1][j] <= 255 for j in (3, 4)), f"{n}: a parallelogram's last corner")
+            at += (k & 15) - (k >> 7)
         check(tex[ti] in kept, f"{n}: its picture {tex[ti]} is not kept")
         check(all(0 <= x <= 255 for x in c[3::5] + c[4::5]), f"{n}: texture places out of 0..255")
         nb += 1
@@ -63,17 +73,25 @@ for n in order:
     d = defs[n]
     if d.ctype != "Clip":
         continue
-    nbones, nframes, loop, nmove, fps4, parent, qn, tn, mvn, mtn = d.values()
+    nbones, nframes, loop, nmove, fps4, nturn, mscale, nfix, parent, qn, tn, mvn, mtn, tun, fixn = d.values()
     q = vals(qn)
-    check(len(q) == nframes * nbones * 3, f"{n}: {len(q) // 3} turns for {nframes} x {nbones}")
+    check(len(q) == ((nbones - nturn) + nframes * nturn) * 3, f"{n}: {len(q) // 3} turns for {nframes} x {nturn} + {nbones - nturn}")
+    if nturn:
+        tu = vals(tun)
+        check(len(tu) == nturn and tu == sorted(set(tu)) and tu[-1] < nbones, f"{n}: turning bones")
+    else:
+        check(tun == "NULL", f"{n}: no turning bones but a list")
     check(all(q[i] ** 2 + q[i + 1] ** 2 + q[i + 2] ** 2 <= 3 * 127 ** 2 for i in range(0, len(q), 3)), f"{n}: turn too long")
     check(len(vals(tn)) == nbones * 3, f"{n}: places at rest")
+    fx = vals(fixn) if nfix else []
+    check(len(fx) == 4 * nfix and all(0 <= b < nbones for b in fx[0::4]) and (nfix or fixn == "NULL"), f"{n}: its own places")
     check(len(vals(parent)) == nbones, f"{n}: parents")
     check(fps4 > 0 and nframes > 0, f"{n}: no frames")
     if nmove:
         mv, mt = vals(mvn), vals(mtn)
         check(len(mv) == nmove and all(0 <= b < nbones for b in mv), f"{n}: moving bones")
         check(len(mt) == nframes * nmove * 3, f"{n}: {len(mt) // 3} places for {nframes} x {nmove}")
+        check(mscale >= 1 and all(-128 <= x <= 127 for x in mt), f"{n}: places from rest out of a byte")
     else:
         check(mvn == "NULL" and mtn == "NULL", f"{n}: no moving bones but lists")
     nc += 1
@@ -116,7 +134,10 @@ for n in order:
         rows, runs = vals(rn), vals(run)
         check(len(rows) == h + 1 and rows[-1] == len(runs), f"{n}: rows")
         for y in range(h):
-            check(sum(runs[rows[y]:rows[y + 1]:2]) == w, f"{n}: row {y} is not {w} wide")
+            k, x = rows[y], 0
+            while k < rows[y + 1]:
+                x, k = (x + runs[k] + 1, k + 2) if runs[k] < 32 else (x + 1, k + 1)
+            check(k == rows[y + 1] and x == w, f"{n}: row {y} is not {w} wide")
 
 if errors:
     print("\n".join("FAIL  " + e for e in errors[:40]))

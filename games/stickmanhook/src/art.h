@@ -434,13 +434,13 @@ typedef struct { uint8_t height, width[64], advance[64]; uint16_t offset[64]; co
 #define SPR_SKIN22_BIG_VICTORY 423
 #define SPR_SKIN22_MINI 424
 #define SH_SPRITES 425
-extern const sh_sprite sh_sprites[];
-#define SH_PIXEL_BYTES 24542
+extern sh_sprite sh_sprites[];   /* (in RAM: tools/pack.py) */
+#define SH_PIXEL_BYTES 33666
 #define SH_PALETTE_ENTRIES 888
 extern const uint8_t sh_pixels[];
 extern const uint8_t sh_prior[32][16];   /* odds of a 0 bit, of 256 */
 extern const uint16_t sh_palettes[];
-extern const uint16_t sh_gradients[2][240];
+extern uint16_t sh_gradients[2][240];
 extern const uint8_t sh_rays[32];
 extern const uint16_t sh_skin_first[23], sh_skin_mini[23];
 extern const uint8_t sh_skin_dances[23];

@@ -586,7 +586,7 @@ __attribute__((always_inline)) static inline void tex_run(uint16_t *zp, const ui
     int32_t adu = (int32_t)du < 0 ? -(int32_t)du : (int32_t)du, adv = (int32_t)dv < 0 ? -(int32_t)dv : (int32_t)dv;
     if ((adu | adv) >> sh < 0x8000) {
       /* (a picture seen big, under half a texel a pixel: the texel's colour is kept while the texel is the same; see-
-       * through, a colour 0 is a hole (a black texel is drawn in the black 1 above it)) */
+       * through, the hole's colour is 0, and no other is (tools/shrink.py)) */
       uint32_t mask = ((1u << HL) - 1) << (32 - HL) | ((1u << WL) - 1) << (16 - WL), last = ~0u;
       register uint32_t col __asm__("r0") = 0;
 #define REP_PIX(A, B, C, D, SKIP)                              \
@@ -629,7 +629,53 @@ __attribute__((always_inline)) static inline void tex_run(uint16_t *zp, const ui
   REP_FETCH("8", "6", FIX)                                     \
   "9:\n"
 #define SKIP_NONE(L) ""
-#define SKIP_HOLE(L) "cbz    %[col], " L "f\n"
+/* (see-through: the texel's index found 0 (ands) is a hole. Its pixels are passed over without their depths, only
+ * watching for the next texel; a texel drawn goes back to the loop above, from its pixel) */
+#define HOLE_FETCH                                             \
+  "   ubfx   %[t0], %[uv], %[ub], %[uw]\n"                     \
+  "   lsr    %[col], %[uv], %[vs]\n"                           \
+  "   add    %[t0], %[t0], %[col], lsl %[wl1]\n"               \
+  "   ldrb   %[t0], [%[px], %[t0]]\n"                          \
+  "   lsls   %[col], %[uv], %[ns1]\n"                          \
+  "   it     mi\n"                                             \
+  "   lsrmi  %[t0], %[t0], #4\n"                               \
+  "   ands   %[t0], %[t0], #15\n"                              \
+  "   ldrh   %[col], [%[pal], %[t0], lsl #1]\n"
+#define REP_LOOP_HOLES                                         \
+  "   b      30f\n"                                            \
+  "10: sub   %[t0], %[ze], %[zp]\n"                            \
+  "   tst    %[t0], #2\n"                                      \
+  "   bne    5f\n"                                             \
+  REP_PIX("1", "2", "3", "4", SKIP_NONE)                       \
+  REP_PIX("5", "6", "7", "8", SKIP_NONE)                       \
+  "   cmp    %[zp], %[ze]\n"                                   \
+  "   bne    1b\n"                                             \
+  "   b      9f\n"                                             \
+  "4: mov    %[last], %[t0]\n"                                 \
+  HOLE_FETCH                                                   \
+  "   bne    2b\n"                                             \
+  "   b      40f\n"                                            \
+  "8: mov    %[last], %[t0]\n"                                 \
+  HOLE_FETCH                                                   \
+  "   bne    6b\n"                                             \
+  "40: add   %[z], %[z], %[da]\n"                              \
+  "   add    %[uv], %[uv], %[duv]\n"                           \
+  "   cmp    %[zp], %[ze]\n"                                   \
+  "   beq    9f\n"                                             \
+  "30: and   %[t0], %[uv], %[mask]\n"                          \
+  "   cmp    %[t0], %[last]\n"                                 \
+  "   bne    35f\n"                                            \
+  "31: add   %[zp], %[zp], #2\n"                               \
+  "   add    %[z], %[z], %[da]\n"                              \
+  "   add    %[uv], %[uv], %[duv]\n"                           \
+  "   cmp    %[zp], %[ze]\n"                                   \
+  "   bne    30b\n"                                            \
+  "   b      9f\n"                                             \
+  "35: mov   %[last], %[t0]\n"                                 \
+  HOLE_FETCH                                                   \
+  "   beq    31b\n"                                            \
+  "   b      10b\n"                                            \
+  "9:\n"
       if (mode == 0)
         __asm__ volatile(REP_LOOP(SKIP_NONE, "")
                          : [zp] "+r"(zp), [z] "+r"(z), [uv] "+r"(uv), [t0] "=&r"(t0), [t1] "=&r"(t1), [col] "+l"(col),
@@ -639,13 +685,7 @@ __attribute__((always_inline)) static inline void tex_run(uint16_t *zp, const ui
                            [ns1] "i"(15 + WL)
                          : "cc", "memory");
       else
-        __asm__ volatile(REP_LOOP(SKIP_HOLE,
-                                  "   cmp    %[col], #0\n"
-                                  "   it     eq\n"
-                                  "   moveq  %[col], #1\n"
-                                  "   cmp    %[t0], #0\n"            /* (a hole: colour 0) */
-                                  "   it     eq\n"
-                                  "   moveq  %[col], #0\n")
+        __asm__ volatile(REP_LOOP_HOLES
                          : [zp] "+r"(zp), [z] "+r"(z), [uv] "+r"(uv), [t0] "=&r"(t0), [t1] "=&r"(t1), [col] "+l"(col),
                            [last] "+r"(last)
                          : [ze] "r"(ze), [da] "r"(da), [duv] "r"(duv), [px] "r"(px), [pal] "r"(pal), [mask] "r"(mask),
@@ -656,7 +696,8 @@ __attribute__((always_inline)) static inline void tex_run(uint16_t *zp, const ui
 #undef REP_PIX
 #undef REP_FETCH
 #undef SKIP_NONE
-#undef SKIP_HOLE
+#undef HOLE_FETCH
+#undef REP_LOOP_HOLES
       return;
     }
     if (mode == 0)
@@ -901,12 +942,12 @@ typedef void (*PerspPoly)(Sides *, int, int, float, float, float, uint32_t, cons
   }
 PERSP_POLY(5, 6)   /* (the streets) */
 PERSP_POLY(5, 5)   /* (the wagons) */
-PERSP_POLY(6, 5)   /* (the trains' heads, the barriers) */
 PERSP_POLY(6, 6)   /* (the elevated line, the tunnel) */
+PERSP_POLY(7, 6)   /* (the trains' heads, the barriers) */
 PERSP_POLY(0, 0)   /* (any other: its own sides) */
 static PerspPoly persp_poly_of(const Texture *tx) {
   int s = tx->wl << 4 | tx->hl;
-  return s == 0x56 ? persp_poly56 : s == 0x55 ? persp_poly55 : s == 0x65 ? persp_poly65 : s == 0x66 ? persp_poly66 : persp_poly00;
+  return s == 0x56 ? persp_poly56 : s == 0x55 ? persp_poly55 : s == 0x66 ? persp_poly66 : s == 0x76 ? persp_poly76 : persp_poly00;
 }
 
 static void raster(const Poly *q) {
@@ -1139,14 +1180,14 @@ __attribute__((always_inline)) static inline uint32_t tex_run(uint16_t *zp, cons
   }
 TEX_RUN(tex_run56, 5, 6)   /* (the streets) */
 TEX_RUN(tex_run55, 5, 5)   /* (the wagons) */
-TEX_RUN(tex_run65, 6, 5)   /* (the trains' heads) */
-TEX_RUN(tex_run66, 6, 6)   /* (the elevated line, the stations, the tunnel; the barriers) */
+TEX_RUN(tex_run66, 6, 6)   /* (the elevated line, the stations, the tunnel) */
+TEX_RUN(tex_run76, 7, 6)   /* (the trains' heads, the barriers) */
 TEX_RUN(tex_run0, 0, 0)
 /* the run's function for a picture */
 static uint32_t (*tex_run_of(const Texture *tx))(uint16_t *, const uint16_t *, uint16_t *, uint32_t, uint32_t, uint32_t,
                                                   uint32_t, uint32_t, uint32_t, const Texture *, int) {
   int s = tx->wl << 4 | tx->hl;
-  return s == 0x56 ? tex_run56 : s == 0x55 ? tex_run55 : s == 0x65 ? tex_run65 : s == 0x66 ? tex_run66 : tex_run0;
+  return s == 0x56 ? tex_run56 : s == 0x55 ? tex_run55 : s == 0x66 ? tex_run66 : s == 0x76 ? tex_run76 : tex_run0;
 }
 #endif
 

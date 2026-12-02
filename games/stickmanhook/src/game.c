@@ -12,6 +12,53 @@
 
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
+/* ---------------------------------------------------------------- the tables, from flash to RAM */
+/* the range coder of tools/pack.py (LZMA's, as draw.c's pictures): a bit with the odds *p of a 0 (of 4096), learnt */
+typedef struct {
+  const uint8_t *p;
+  uint32_t range, code;
+} sh_rc;
+static unsigned rc_bit(sh_rc *r, uint16_t *p) {
+  uint32_t bound = (r->range >> 12) * *p;
+  unsigned b = r->code >= bound;
+  if (!b) r->range = bound, *p += (4096 - *p) >> 4;
+  else r->code -= bound, r->range -= bound, *p -= *p >> 4;
+  while (r->range < (1u << 24)) r->range <<= 8, r->code = r->code << 8 | *r->p++;
+  return b;
+}
+
+/* each field of a table: a bit an element (as in the element before?), then the others' bytes from the highest, each
+ * byte with its own odds */
+void sh_tables_unpack(void) {
+  const uint8_t *z = sh_packed;
+  sh_rc r = {z + 4, 0xFFFFFFFFu, (uint32_t)z[0] << 24 | (uint32_t)z[1] << 16 | (uint32_t)z[2] << 8 | z[3]};
+  static uint8_t same[4096 / 8];
+  uint16_t prob[256];
+  for (int t = 0; t < sh_packed_ntables; t++) {
+    const sh_packed_table *T = &sh_packed_tables[t];
+    for (int f = T->first; f < T->first + T->fields; f++) {
+      unsigned off = sh_packed_fields[f].offset, w = sh_packed_fields[f].width, n = T->count, size = T->size;
+      uint16_t flag = 2048;
+      for (unsigned i = 0; i < n; i++) {
+        if (rc_bit(&r, &flag)) same[i >> 3] |= (uint8_t)(1 << (i & 7));
+        else same[i >> 3] &= (uint8_t)~(1 << (i & 7));
+      }
+      for (int k = (int)w - 1; k >= 0; k--) {
+        for (int j = 0; j < 256; j++) prob[j] = 2048;
+        for (unsigned i = 0; i < n; i++) {
+          if (same[i >> 3] >> (i & 7) & 1) continue;
+          unsigned node = 1;
+          while (node < 256) node = node << 1 | rc_bit(&r, &prob[node]);
+          T->at[i * size + off + (unsigned)k] = (uint8_t)node;
+        }
+      }
+      for (unsigned i = 0; i < n; i++)
+        if (same[i >> 3] >> (i & 7) & 1)
+          for (unsigned k = 0; k < w; k++) T->at[i * size + off + k] = i ? T->at[(i - 1) * size + off + k] : 0;
+    }
+  }
+}
+
 uint32_t sh_rand(uint32_t *rng) {
   uint32_t x = *rng ? *rng : 0x9E3779B9u;
   x ^= x << 13, x ^= x >> 17, x ^= x << 5;

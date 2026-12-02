@@ -98,12 +98,12 @@ __attribute__((unused)) static void pictures_check(void) {
     total += (n + 1) / 2;
     if ((n + 1) / 2 > biggest) biggest = (n + 1) / 2;
   }
-  /* the busiest screen, the shop: its dancer's biggest pose and the 23 thumbnails, in the 8 KB a frame has */
+  /* the busiest screen, the shop: its dancer's biggest pose and the 23 thumbnails, in the 16 KB a frame has */
   for (int k = 0; k < SH_SKINS; k++) {
     const sh_sprite *m = &sh_sprites[sh_skin_mini[k]];
     shop += ((uint32_t)m->w * m->h + 2) / 2;
   }
-  CHECK(shop + biggest <= 8 * 1024, "the shop's pictures take %u bytes", shop + biggest);
+  CHECK(shop + biggest <= 16 * 1024, "the shop's pictures take %u bytes", shop + biggest);
   printf("pictures: %d unpacked as tools/shrink.py packed them (%u bytes of pixels from %u packed)\n", SH_SPRITES,
          total, SH_PIXEL_BYTES);
 }
@@ -679,6 +679,7 @@ static void film(const char *dir, const char *levels, int frames) {
 }
 
 int main(int argc, char **argv) {
+  sh_tables_unpack();   /* (the app does it as it starts: the tests use the tables before) */
   if (argc >= 3 && !strcmp(argv[1], "bot")) return bot(argv[2]);
 #ifndef BOT_ONLY
   if (argc >= 3 && !strcmp(argv[1], "test")) {

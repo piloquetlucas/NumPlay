@@ -106,7 +106,8 @@ extern const Image im_double_s;
 extern const Image im_pause;
 extern const Image im_bricks;
 extern const Image im_logo;
-extern const uint16_t ground_rgb[2 * 384];   /* between two sleepers, then on one */
+extern const uint16_t ground_pal[40];
+extern const uint8_t ground_px[2 * 384];   /* between two sleepers, then on one (ground_pal[ground_px]: RGB565) */
 extern const BModel bm_car_sub;
 extern const BModel bm_car_sub_wagon;
 extern const BModel bm_car_standard;

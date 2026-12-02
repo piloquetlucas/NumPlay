@@ -2,13 +2,16 @@
 """Makes src/data.c small enough for NumPlay, from the full one tools/apk.py makes (by default the one in git's
 HEAD, or the file given). Nothing new is drawn: the game's own data is resampled or left out.
 
-- textures: 1/2 or 1/4 of their width and height (box filtered; on see-through ones a texel is clear when most of
-  what it stands for is), 16 colours (k-means, the average colour kept where the renderer looks for it), two texels a
-  byte. Texture.sh tells the renderer how much smaller a picture is than its places (texels of the full picture);
-- animation clips: fewer frames a second (blended between frames anyway), turns without their w (w >= 0, rebuilt);
+- textures: 1/2 or 1/4 of their width and height, or their full size where they show most (the barriers: box
+  filtered; on see-through ones a texel is clear when most of what it stands for is), 16 colours (k-means, the average
+  colour kept where the renderer looks for it; see-through, the hole's colour 0 and no other 0), two texels a byte. Texture.sh tells the renderer how much smaller a picture is than its places (texels of the full picture);
+- animation clips: fewer frames a second (blended between frames anyway), turns without their w (w >= 0, rebuilt),
+  the bones that keep their turn through a clip with it once, the moving bones' places a byte each (from their places
+  at rest, in steps of a few mm), the places at rest once a rig (and a clip's own where they differ);
 - only Jake runs (Tricky, Fresh and Spike are left out), and the city's right side is its left side mirrored (the
   renderer mirrors bm_*_l), with fewer kinds of street;
-- the faces of each baked model past what is worth drawing on a calculator's screen are left out.
+- the faces of each baked model past what is worth drawing on a calculator's screen are left out;
+- the screens' pictures: a pixel on its own in a byte, a run in two.
 
 Usage: shrink.py [full data.c] [-o src/data.c]"""
 import argparse
@@ -30,7 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TEX_SH = 2
 TEX_SH_OF = {
     "jake": 1, "inspector": 1, "props": 1, "p_board": 1, "p_bouncer": 1, "p_daredevil": 1, "coin": 1,
-    "tube_end": 1, "barrier_jump": 1, "barrier_roll": 1, "barrier_standard": 1,
+    "tube_end": 1, "barrier_jump": 0, "barrier_roll": 0, "barrier_standard": 0,
+    "car_sub": 1, "car_standard": 1, "car_freight": 1, "car_ramp": 1,
 }
 COLOURS = 16
 # what is left out (C names); everything only they use goes with them
@@ -121,7 +125,9 @@ def texture(px, pal, wl, hl, clear, sh):
     newpal = [0] * COLOURS if clear else []
     p565 = [int(c) for c in rgb_to_565(cents)]
     if clear:
-        newpal = [pal[0]] + p565 + [0] * (COLOURS - 1 - len(p565))
+        # (see-through: colour 0 is the hole's, and no colour of the picture is 0: black is the black 1 above it, so
+        # that the renderer finds the hole in the colour it reads)
+        newpal = [0] + [c or 1 for c in p565] + [1] * (COLOURS - 1 - len(p565))
     else:
         newpal = p565 + [0] * (COLOURS - len(p565))
     newpal[1 if clear else 0] = pal[1 if clear else 0]   # (the average exactly as it was)
@@ -265,7 +271,8 @@ def main():
         len(tex_names), ", ".join(f"&{t}" if t in keep_tex else "NULL" for t in tex_names))
 
     # baked models: corners' texture places 0..255 across the picture; faces without their first corner (they follow
-    # one another)
+    # one another), their corner counts and average colours apart (no room lost between them); a face of 4 corners
+    # that is a parallelogram (in space and in its picture) without its last (BF_PARA: c0 + c2 - c1)
     for name in order:
         d = defs[name]
         if d.ctype != "BModel":
@@ -280,10 +287,19 @@ def main():
         assert all(faces[i][0] == sum(x[1] for x in faces[:i]) for i in range(len(faces)))
         assert all(0 <= x[3] <= W and 0 <= x[4] <= H for x in corners), name
         nc = [[x, y, z, round(u * 255 / W), round(v * 255 / H)] for x, y, z, u, v in corners]
-        new[cn] = ("static const BCorner %s[%d] = {\n" % (cn, len(nc)) +
-                   "".join("  " + " ".join("{%d,%d,%d,%d,%d}," % tuple(x) for x in nc[i:i + 8]) + "\n" for i in range(0, len(nc), 8))
+        kept, counts = [], []
+        for first, n, _ in faces:
+            q = nc[first:first + n]
+            para = n == 4 and all(q[0][j] + q[2][j] == q[1][j] + q[3][j] for j in range(5))
+            kept += q[:3] if para else q
+            counts.append(n | (0x80 if para else 0))
+        new[cn] = ("static const BCorner %s[%d] = {\n" % (cn, len(kept)) +
+                   "".join("  " + " ".join("{%d,%d,%d,%d,%d}," % tuple(x) for x in kept[i:i + 8]) + "\n" for i in range(0, len(kept), 8))
                    + "};\n")
-        new[fn] = "static const BFace %s[%d] = {%s};\n" % (fn, len(faces), " ".join("{%d,%d}," % (a, n) for _, n, a in faces))
+        avgn = fn[:-2] + "_avg" if fn.endswith("_f") else fn + "_avg"
+        new[fn] = (carray("uint8_t", fn, [len(faces)], counts) + carray("uint16_t", avgn, [len(faces)], [a for _, _, a in faces], per=16))
+        box = re.search(r"\{([-\d,\s]+)\}\s*\}?\s*$", d.body).group(1)
+        new[name] = f"const BModel {name} = {{{fn}, {avgn}, {cn}, {nf}, {tex}, 0, {{{box}}}}};\n"
 
     # meshes: fewer triangles, and the corners they leave unused gone
     for name in order:
@@ -382,10 +398,39 @@ def main():
     new[rowsn] = carray("uint16_t", rowsn, [len(nrows)], nrows, per=16)
     new["im_logo"] = f"const Image im_logo = {{{w2}, {h2}, {paln}, {rowsn}, {runsn}}};\n"
 
-    # the ground's colours: RGB565
+    # the screens' pictures: a byte for a pixel on its own (alpha 1..7 << 5 | colour), a run as its length - 1 (0..31)
+    # then its byte
+    for name in order:
+        d = defs[name]
+        if d.ctype != "Image":
+            continue
+        w, h, paln, rowsn, runsn = cdata.parse(new[name])[0][name].values() if name in new else d.values()
+        rows = cdata.parse(new[rowsn])[0][rowsn].values() if rowsn in new else defs[rowsn].values()
+        runs = cdata.parse(new[runsn])[0][runsn].values() if runsn in new else defs[runsn].values()
+        nrows, nruns = [0], []
+        for y in range(h):
+            for k in range(rows[y], rows[y + 1], 2):
+                n, v = runs[k], runs[k + 1]
+                if n == 1 and v >> 5:
+                    nruns.append(v)
+                    continue
+                while n:
+                    m = min(n, 32)
+                    nruns += [m - 1, v]
+                    n -= m
+            nrows.append(len(nruns))
+        assert len(nruns) < 65536
+        new[runsn] = carray("uint8_t", runsn, [len(nruns)], nruns)
+        new[rowsn] = carray("uint16_t", rowsn, [len(nrows)], nrows, per=16)
+
+    # the ground's colours: RGB565, each kept once
     g = defs["ground_rgb"].values()
     g565 = [int(c) for c in rgb_to_565(np.array([[(v >> 16) & 255, (v >> 8) & 255, v & 255] for v in g], float))]
-    new["ground_rgb"] = carray("uint16_t", "ground_rgb", [len(g565)], g565, per=16, static=False)
+    # (its few colours once, then a byte each: ground_rgb is ground_pal[ground_px])
+    gpal = sorted(set(g565))
+    assert len(gpal) <= 256
+    new["ground_rgb"] = (carray("uint16_t", "ground_pal", [len(gpal)], gpal, per=16, static=False) +
+                         carray("uint8_t", "ground_px", [len(g565)], [gpal.index(c) for c in g565], static=False))
 
     # bind matrices: int16 (turns x16384, places in 1/8192 m)
     for name in order:
@@ -433,26 +478,56 @@ def main():
                    "".join("  " + " ".join("{%d,%d,%d,%d,%d,%d,%d,%d}," % c for c in out[i:i + 6]) + "\n" for i in range(0, len(out), 6))
                    + "};\n")
 
-    # clips
+    # clips: each rig's bones' places at rest once (the commonest in its clips), each clip's own where they differ
+    made = {}
+    for name in order:
+        if defs[name].ctype == "Clip":
+            made[name] = clip(defs, name, defs[name].values())
+    rest = {}
+    for name, (n2, fps4, qs, ms, move, tt) in made.items():
+        rest.setdefault(defs[name].values()[5], []).append(tt)
+    for par, tts in rest.items():
+        rest[par] = [max(set(tuple(t[b]) for t in tts), key=lambda v: (sum(tuple(t[b]) == v for t in tts), v))
+                     for b in range(len(tts[0]))]
+        rn = par.replace("_parent", "") + "_rest"
+        new[par] = text[defs[par].span[0]:defs[par].span[1]] + carray("int16_t", rn, [len(rest[par]), 3],
+                                                                    [x for t in rest[par] for x in t])
     for name in order:
         d = defs[name]
         if d.ctype != "Clip":
             continue
         c = d.values()
-        n2, fps4, qs, ms, move, tt = clip(defs, name, c)
-        flatq = [x for fr in qs for b in fr for x in b]
+        n2, fps4, qs, ms, move, tt = made[name]
+        rt = rest[c[5]]
+        fix = [[b] + list(tt[b]) for b in range(len(tt)) if tuple(tt[b]) != tuple(rt[b])]
+        # the bones that turn in it (their turns every frame), after those that stay as they are (once)
+        nb = c[0]
+        turn = [b for b in range(nb) if any(fr[b] != qs[0][b] for fr in qs)]
+        flatq = [x for b in range(nb) if b not in turn for x in qs[0][b]] + [x for fr in qs for b in turn for x in fr[b]]
         qn = c[6]
+        tun = qn[:-2] + "_turn" if qn.endswith("_q") else qn + "_turn"
         new[qn] = carray("int8_t", qn, [len(flatq) // 3, 3], flatq)
-        new[c[7]] = carray("int16_t", c[7], [len(tt), 3], [x for t in tt for x in t])
+        fixn = c[7][:-2] + "_fix" if c[7].endswith("_t") else c[7] + "_fix"
+        fixc = carray("int16_t", fixn, [len(fix), 4], [x for f in fix for x in f]) if fix else ""
         mvn, mtn = c[8], c[9]
+        msc = 1
         if move:
-            flatm = [x for fr in ms for b in fr for x in b]
-            new[mtn] = carray("int16_t", mtn, [len(flatm) // 3, 3], flatm)
+            # the moving bones' places: from their places at rest (t), in steps of msc mm, a byte each
+            dev = [[[x - tt[move[m]][k] for k, x in enumerate(b)] for m, b in enumerate(fr)] for fr in ms]
+            msc = max(1, math.ceil(max(abs(x) for fr in dev for b in fr for x in b) / 127))
+            flatm = [round(x / msc) for fr in dev for b in fr for x in b]
+            new[mtn] = carray("int8_t", mtn, [len(flatm) // 3, 3], flatm)
             new[mvn] = carray("uint8_t", mvn, [len(move)], move)
         else:
             mvn = mtn = "NULL"
-        new[name] = (f"const Clip {name} = {{{c[0]}, {n2}, {c[2]}, {len(move)}, {fps4}, {c[5]}, {c[6]}, {c[7]}, {mvn}, "
-                     f"{mtn}}};\n")
+        if 0 < len(turn):
+            new[qn] = carray("uint8_t", tun, [len(turn)], turn) + new[qn]
+        else:
+            tun = "NULL"
+        new[qn] = fixc + new[qn]   # (with the turns: the clip's own places at rest, where its rig's differ)
+        rn = c[5].replace("_parent", "") + "_rest"
+        new[name] = (f"const Clip {name} = {{{c[0]}, {n2}, {c[2]}, {len(move)}, {fps4}, {len(turn)}, {msc}, {len(fix)}, "
+                     f"{c[5]}, {c[6]}, {rn}, {mvn}, {mtn}, {tun}, {fixn if fix else 'NULL'}}};\n")
 
     # what is kept: the definitions reachable from the ones the game names (not static) but those dropped
     dropped = set(DROP)
@@ -488,7 +563,9 @@ def main():
     h = hpath.read_text()
     for n in sorted(dropped):
         h = re.sub(rf"^extern const \w+ {n};\n", "", h, flags=re.M)
-    h = h.replace("extern const uint32_t ground_rgb[", "extern const uint16_t ground_rgb[")
+    h = re.sub(r"extern const uint(?:32|16)_t ground_rgb\[2 \* 384\];(.*)\n",
+               lambda m: f"extern const uint16_t ground_pal[{len(gpal)}];\nextern const uint8_t ground_px[2 * 384];   "
+               "/* between two sleepers, then on one (ground_pal[ground_px]: RGB565) */\n", h)
     hpath.write_text(h)
     tot = sum(s[4] for n, s in stats.items() if n.startswith("tx_"))
     print(f"textures: {len(stats)} kept, {tot} bytes of texels")

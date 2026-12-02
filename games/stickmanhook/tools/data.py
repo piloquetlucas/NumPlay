@@ -511,6 +511,9 @@ def main():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import shrink
     shrink.main()
+    # and the courses' tables (and some of the pictures') packed, unpacked into RAM as the game starts (tools/pack.py)
+    import pack
+    pack.main()
 
 
 if __name__ == "__main__":

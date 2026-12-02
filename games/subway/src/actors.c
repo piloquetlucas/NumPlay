@@ -77,9 +77,13 @@ static void sample(const Clip *c, float time, Bones *out) {
     i1 = i0 + 1 >= n ? n - 1 : i0 + 1;
   }
   float a = f - (float)i0, b = 1 - a;
-  const int8_t(*q0)[3] = c->q + i0 * nb, (*q1)[3] = c->q + i1 * nb;
-  for (int k = 0; k < nb; k++) {
-    float x0 = q0[k][0], y0 = q0[k][1], z0 = q0[k][2], x1 = q1[k][0], y1 = q1[k][1], z1 = q1[k][2];
+  int nt = c->nturn;
+  const int8_t(*still)[3] = c->q, (*q0)[3] = c->q + (nb - nt) + i0 * nt, (*q1)[3] = c->q + (nb - nt) + i1 * nt;
+  for (int k = 0, j = 0; k < nb; k++) {
+    const int8_t *e0, *e1;
+    if (j < nt && c->turn[j] == k) e0 = q0[j], e1 = q1[j], j++;
+    else e0 = e1 = *still++;
+    float x0 = e0[0], y0 = e0[1], z0 = e0[2], x1 = e1[0], y1 = e1[1], z1 = e1[2];
     float s0 = 16129 - x0 * x0 - y0 * y0 - z0 * z0, s1 = 16129 - x1 * x1 - y1 * y1 - z1 * z1;
     float w0 = s0 > 0 ? __builtin_sqrtf(s0) : 0, w1 = s1 > 0 ? __builtin_sqrtf(s1) : 0;
     float a1 = x0 * x1 + y0 * y1 + z0 * z1 + w0 * w1 < 0 ? -a : a;   /* (the short way round) */
@@ -89,10 +93,14 @@ static void sample(const Clip *c, float time, Bones *out) {
     out->q[k][0] = x * r, out->q[k][1] = y * r, out->q[k][2] = z * r, out->q[k][3] = w * r;
     out->t[k][0] = c->t[k][0] * 0.001f, out->t[k][1] = c->t[k][1] * 0.001f, out->t[k][2] = c->t[k][2] * 0.001f;
   }
+  for (int f = 0; f < c->nfix; f++) {
+    const int16_t *e = c->fix[f];
+    out->t[e[0]][0] = e[1] * 0.001f, out->t[e[0]][1] = e[2] * 0.001f, out->t[e[0]][2] = e[3] * 0.001f;
+  }
   for (int m = 0; m < c->nmove; m++) {
     int k = c->move[m];
-    const int16_t *t0 = c->mt[i0 * c->nmove + m], *t1 = c->mt[i1 * c->nmove + m];
-    for (int j = 0; j < 3; j++) out->t[k][j] = (t0[j] * b + t1[j] * a) * 0.001f;
+    const int8_t *t0 = c->mt[i0 * c->nmove + m], *t1 = c->mt[i1 * c->nmove + m];
+    for (int j = 0; j < 3; j++) out->t[k][j] += (t0[j] * b + t1[j] * a) * c->mscale * 0.001f;
   }
 }
 

@@ -8,7 +8,7 @@ typedef struct {
   int8_t x, y;      /* the top-left pixel from the pen (y from the baseline) */
   uint8_t advance;
   uint16_t offset;  /* into data: 2-bit coverage (0..3), four pixels a byte from the low bits, row by row */
-} Glyph;
+} __attribute__((packed)) Glyph;   /* (7 bytes, not 8) */
 
 typedef struct {
   uint8_t first, count, ascent, descent;

@@ -284,8 +284,10 @@ HOT void d_image(int x, int y, const Image *im) {
     const uint8_t *r = im->runs + im->rows[j - y], *e = im->runs + im->rows[j - y + 1];
     uint16_t *p = row(j);
     int i = x;
-    for (; r < e; r += 2) {
-      int n = r[0], v = r[1], a = v >> 5;
+    while (r < e) {
+      int n = 1, v = *r++;
+      if (v < 32) n = v + 1, v = *r++;
+      int a = v >> 5;
       if (a) {
         uint16_t c = im->pal[v & 31];
         int t = a * 32 / 7;
@@ -304,8 +306,10 @@ HOT void d_image2(int x, int y, const Image *im) {
     const uint8_t *r = im->runs + im->rows[sj], *e = im->runs + im->rows[sj + 1];
     uint16_t *p = row(j);
     int i = x;
-    for (; r < e; r += 2) {
-      int n = r[0] * 2, v = r[1], a = v >> 5;
+    while (r < e) {
+      int n = 2, v = *r++;
+      if (v < 32) n = 2 * (v + 1), v = *r++;
+      int a = v >> 5;
       if (a) {
         uint16_t c = im->pal[v & 31];
         int t = a * 32 / 7;

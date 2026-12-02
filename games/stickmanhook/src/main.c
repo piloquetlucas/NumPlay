@@ -67,6 +67,7 @@ static void level_grid(uint32_t level) {
 
 int main(void) {
   plat_begin();
+  sh_tables_unpack();
   save_load(&prof);
   rng = plat_random() ^ prof.done * 0x9E3779B9u;
   if (!rng) rng = 1;

@@ -7,8 +7,8 @@ tools/data.py (from the web build) runs it at its end. What changes:
   * every picture is packed with a small adaptive range coder (draw.c's unpack()): each pixel's 4 bits are read
     one at a time, with odds learnt per (the pixel on its left, whether the one above is empty), starting from
     sh_prior; unpacked by draw.c the first time it's on the screen, and kept while there's room;
-  * the menus' big pictures (the dances, the zoomed victory pose, the shop's thumbnails) are kept at half their
-    size and drawn twice as big (a sprite's `palette` holds that zoom in its top bits);
+  * the dances (on the victory's platform and in the shop) are kept at half their size and drawn twice as big (a
+    sprite's `palette` holds that zoom in its top bits); the zoomed victory pose and the shop's thumbnails keep theirs;
   * the title's swinging poses are the level's own, drawn twice as big (the same pictures at half the size).
 Only pictures already there are scaled down or shared: nothing is drawn anew.
 """
@@ -18,6 +18,9 @@ import sys
 from collections import Counter
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+# the menus' big pictures kept at half their size (the others keep theirs: the zoomed victory pose and the shop's
+# thumbnails are seen big and often)
+HALF = {"dance"}
 NODES = 16       # a pixel's 4 bits: the binary tree's nodes 1..15
 CONTEXTS = 32    # (left pixel) x 2 + (pixel above empty)
 BITS = 12        # odds of a 0, of 4096
@@ -195,7 +198,7 @@ def main():
         if m.group(3) is not None:   # the title's pose: the level's, twice as big
             sprites[i] = list(sprites[index[f"skin{m.group(1)}_hooked{m.group(3)}"]])
             sprites[i][6] = 2
-        else:
+        elif re.sub(r"\d+$", "", m.group(2)) in HALF:
             pal, w, h, x, y, idx, _ = sprites[i]
             w, h, x, y, idx = half(w, h, x, y, idx)
             sprites[i] = [pal, w, h, x, y, idx, 2]

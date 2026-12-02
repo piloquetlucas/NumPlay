@@ -212,7 +212,7 @@ static int ncmd, trail_at, layer;
 
 /* every picture is packed (tools/shrink.py): unpacked here the first time it's on the screen and kept for the frames
  * after, until the room runs short; then all go and the next frame unpacks what it shows again */
-static uint8_t unpacked[15 * 1024];
+static uint8_t unpacked[32 * 1024];
 static uint32_t unpacked_used;
 static uint16_t unpacked_at[SH_SPRITES];   /* where in `unpacked`, plus 1; 0: not unpacked */
 static bool unpacked_full;
@@ -258,9 +258,9 @@ static const uint8_t *pixels(int sprite) {
   unpacked_used += (size + 1) & ~1u;
   return out;
 }
-/* at a frame's start: room for any screen's pictures (8 KB at most), or all go */
+/* at a frame's start: room for any screen's pictures (16 KB at most), or all go */
 static void unpacked_room(void) {
-  if (!unpacked_full && unpacked_used + 8 * 1024 <= sizeof unpacked) return;
+  if (!unpacked_full && unpacked_used + 16 * 1024 <= sizeof unpacked) return;
   memset(unpacked_at, 0, sizeof unpacked_at);
   unpacked_used = 0, unpacked_full = false;
 }
@@ -664,13 +664,51 @@ static void over(void) {
   }
 }
 
+/* ---------------------------------------------------------------- the backgrounds */
+
+/* the backgrounds' gradients, without their steps: across each step from one colour (as the gradients come, RGB565) to
+ * the next, the rows as near to it as the shorter of the two runs is long are the two colours mixed in a 2 x 2
+ * pattern, by how far they are into the step (quarters) */
+typedef struct { uint16_t a, b; uint8_t t; } shade;
+static shade shades[2][H];
+static bool shades_made;
+static void make_shades(void) {
+  for (int g = 0; g < 2; g++) {
+    const uint16_t *c = sh_gradients[g];
+    for (int y = 0; y < H; y++) shades[g][y] = (shade){c[y], c[y], 0};
+    for (int a0 = 0, a1 = 1; a1 < H; a1++) {
+      if (c[a1] == c[a0]) continue;
+      int b1 = a1 + 1;
+      while (b1 < H && c[b1] == c[a1]) b1++;
+      int h = a1 - a0 < b1 - a1 ? a1 - a0 : b1 - a1;   /* (the blend's rows: their middles 2 y + 1 within h of 2 a1) */
+      for (int y = a1 - (h + 1) / 2; y < a1 + (h + 1) / 2; y++) {
+        int t = ((2 * y + 1 - (2 * a1 - h)) * 4 + h) / (2 * h);
+        if (y >= 0 && y < H)
+          shades[g][y] = t <= 0 ? (shade){c[a0], c[a0], 0} : t >= 4 ? (shade){c[a1], c[a1], 0} : (shade){c[a0], c[a1], (uint8_t)t};
+      }
+      a0 = a1;
+    }
+  }
+  shades_made = true;
+}
+static void background_rows(int g) {
+  static const uint8_t bayer[2][2] = {{0, 2}, {3, 1}};
+  for (int j = 0; j < BAND; j++) {
+    const shade *s = &shades[g][top + j];
+    uint16_t *row = band + j * W;
+    uint16_t c[2] = {s->a, s->b};
+    uint16_t e = c[bayer[(top + j) & 1][0] < s->t], o = c[bayer[(top + j) & 1][1] < s->t];
+    for (int x = 0; x < W; x += 2) row[x] = e, row[x + 1] = o;
+  }
+}
+
 void sh_draw(const sh_view *v, sh_push push) {
   V = v, G = v->game;
   pictures();
-  const uint16_t *grad = sh_gradients[background()];
+  if (!shades_made) make_shades();
+  int g = background();
   for (top = 0; top < H; top += BAND) {
-    for (int j = 0; j < BAND; j++)
-      for (int x = 0; x < W; x++) band[j * W + x] = grad[top + j];
+    background_rows(g);
     under();
     for (int i = trail_at; i < ncmd; i++) paint(&cmds[i], 0);
     over();

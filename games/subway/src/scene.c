@@ -22,6 +22,7 @@
 #define SLEEPER_Z0 (5.6f * U)      /* where one starts in that */
 #define SLEEPER_W (4.4f * U)
 #define TRACKS (30 * U)            /* the three tracks reach this far to each side (the table's ballast) */
+#define COLD __attribute__((optimize("Os")))   /* (once: small rather than fast) */
 
 enum { G_NONE, G_SLEEPER, G_MIX, G_KINDS };
 static uint16_t ground[G_KINDS][GROUND_W * 2];   /* levels one after the other */
@@ -44,11 +45,11 @@ static GroundRow rows[SCREEN_H];
 static uint32_t rgb888(uint16_t c) {
   return (uint32_t)(c >> 11) * 255 / 31 << 16 | (uint32_t)((c >> 5) & 63) * 255 / 63 << 8 | (uint32_t)(c & 31) * 255 / 31;
 }
-static void ground_tables(void) {
+COLD static void ground_tables(void) {
   uint32_t acc[GROUND_W];
   for (int kind = 0; kind < G_KINDS; kind++) {
     for (int i = 0; i < GROUND_W; i++) {
-      uint32_t a = rgb888(ground_rgb[i]), b = rgb888(ground_rgb[GROUND_W + i]);
+      uint32_t a = rgb888(ground_pal[ground_px[i]]), b = rgb888(ground_pal[ground_px[GROUND_W + i]]);
       acc[i] = kind == G_NONE ? a : kind == G_SLEEPER ? b : r_mix888(a, b, 75);
     }
     for (int l = 0; l < LEVELS; l++) {
@@ -65,7 +66,7 @@ static void ground_tables(void) {
 }
 
 static void faces_make(void);
-void scene_init(void) {
+COLD void scene_init(void) {
   ground_tables();
   faces_make();
   /* (the same on every calculator: the slower ones (N0110, N0115) draw it all as fast, see r3d.c) */
@@ -289,13 +290,22 @@ static int log8(float x) {
   } b = {x};
   return (int)(b.u >> 20) - (127 << 3);
 }
-static void faces_make(void) {
+/* a baked face's corners: c, or a parallelogram's three and its last made in four */
+static inline const BCorner *corners(const BCorner *c, int fn, BCorner *four) {
+  if (!(fn & BF_PARA)) return c;
+  four[0] = c[0], four[1] = c[1], four[2] = c[2];
+  four[3] = (BCorner){(int16_t)(c[0].x + c[2].x - c[1].x), (int16_t)(c[0].y + c[2].y - c[1].y), (int16_t)(c[0].z + c[2].z - c[1].z),
+                      (uint8_t)(c[0].u + c[2].u - c[1].u), (uint8_t)(c[0].v + c[2].v - c[1].v)};
+  return four;
+}
+COLD static void faces_make(void) {
   int nm, k = 0;
   const BModel *const *ms = model_list(&nm);
   for (int i = 0; i < nm; i++)
-    for (int j = 0, first = 0; j < ms[i]->n && k < FACES; first += ms[i]->f[j].n, j++, k++) {
-      const BCorner *c = ms[i]->c + first;
-      int n = ms[i]->f[j].n, zn = c[0].z;
+    for (int j = 0, first = 0; j < ms[i]->n && k < FACES; first += BF_KEPT(ms[i]->fn[j]), j++, k++) {
+      BCorner four[4];
+      const BCorner *c = corners(ms[i]->c + first, ms[i]->fn[j], four);
+      int n = BF_N(ms[i]->fn[j]), zn = c[0].z;
       float ax = 0, ay = 0, az = 0;
       for (int q = 1; q < n; q++) zn = c[q].z < zn ? c[q].z : zn;
       for (int q = 1; q + 1 < n; q++) {
@@ -336,15 +346,17 @@ static void bmodel_m(const BModel *m, float ox, float oy, float oz, bool mirror)
   const Texture *tx = r_tex[m->tex];
   float su = (float)(1 << (tx->wl + tx->sh)) * (1 / 255.0f), sv = (float)(1 << (tx->hl + tx->sh)) * (1 / 255.0f);
   const BCorner *c = m->c;
-  for (int i = 0; i < m->n; c += m->f[i].n, i++) {
-    const BFace *f = &m->f[i];
-    if (f->n < 3 || !seen(at + i, oz)) continue;
+  for (int i = 0; i < m->n; c += BF_KEPT(m->fn[i]), i++) {
+    int fn = m->fn[i], n = BF_N(fn);
+    if (n < 3 || !seen(at + i, oz)) continue;
     /* (the medium street's wall under its edge, below the ground: never seen from the tracks, however high) */
     if (m == &bm_med_01_l && i == 1) continue;
     V3 v[8];
     float uv[16];
-    for (int k = 0; k < f->n; k++) {
-      const BCorner *e = c + (mirror ? f->n - 1 - k : k);   /* (mirrored: the corners the other way round, still clockwise) */
+    BCorner four[4];
+    const BCorner *cs = corners(c, fn, four);
+    for (int k = 0; k < n; k++) {
+      const BCorner *e = cs + (mirror ? n - 1 - k : k);   /* (mirrored: the corners the other way round, still clockwise) */
       v[k] = (V3){ox + e->x * sx, oy + e->y * 0.01f, oz + e->z * 0.01f};
       uv[2 * k] = e->u * su, uv[2 * k + 1] = e->v * sv;
     }
@@ -358,7 +370,7 @@ static void bmodel_m(const BModel *m, float ox, float oy, float oz, bool mirror)
       bool back = s < 0 && s * s > 0.0025f * (nx * nx + ny * ny + nz * nz) * (dx * dx + dy * dy + dz * dz);
       if (back) continue;
     }
-    face(v, uv, f->n, m->tex, f->avg);
+    face(v, uv, n, m->tex, m->avg[i]);
   }
 }
 static void bmodel(const BModel *m, float ox, float oy, float oz) { bmodel_m(m, ox, oy, oz, false); }

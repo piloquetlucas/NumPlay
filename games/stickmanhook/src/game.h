@@ -24,17 +24,28 @@ typedef struct { float x, y; uint8_t turn, shape; } sh_wall;
 typedef struct { float x, y, dx, dy, nx, ny, inv; } sh_edge;
 typedef struct { uint16_t first, count; float radius; } sh_shape;
 
-extern const sh_part sh_parts[SH_PARTS];
-extern const sh_vec sh_hooks[];
-extern const sh_bumper sh_bumpers[];
-extern const sh_bumper_kind sh_bumper_kinds[];
-extern const sh_wall sh_walls[];
+/* (in RAM, unpacked when the game starts: sh_tables_unpack()) */
+extern sh_part sh_parts[SH_PARTS];
+extern sh_vec sh_hooks[];
+extern sh_bumper sh_bumpers[];
+extern sh_bumper_kind sh_bumper_kinds[];
+extern sh_wall sh_walls[];
 extern const sh_vec sh_turns[];
 extern const float sh_turn_angles[];
-extern const sh_edge sh_edges[];
+extern sh_edge sh_edges[];
 extern const sh_shape sh_shapes[];
 extern const uint8_t sh_recipes[SH_RECIPES][3];
 extern const uint8_t sh_unlock_level[SH_SKINS];
+
+/* tables kept packed in flash (tools/pack.py: levels.c), unpacked into RAM at the start: each field of each element
+ * its `width` bytes at `offset` */
+typedef struct { uint8_t offset, width; } sh_packed_field;
+typedef struct { uint8_t *at; uint16_t count; uint8_t size, first, fields; } sh_packed_table;
+extern const uint8_t sh_packed[];
+extern const sh_packed_field sh_packed_fields[];
+extern const sh_packed_table sh_packed_tables[];
+extern const uint8_t sh_packed_ntables;
+void sh_tables_unpack(void);
 
 /* a course: up to three sections (an introductory level is one) and its background */
 typedef struct { uint8_t part[3], background; } sh_course;

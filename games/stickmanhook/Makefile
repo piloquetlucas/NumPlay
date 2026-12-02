@@ -6,7 +6,7 @@
 #                   ORIGINAL=FILE (the web game's physics functions, kept with the reference), the physics frame by
 #                   frame against them too (tests/oracle.cjs, Node)
 #   make data WEB=DIR   src/levels.c, src/art.c and src/art.h again, from the web build in DIR (tools/data.py:
-#                       Python + Pillow; the build is only read)
+#                       Python + Pillow; the build is only read), packed by tools/shrink.py and tools/pack.py
 Q ?= @
 CC = arm-none-eabi-gcc
 NWLINK ?= npx --yes -- nwlink@1.0.0
