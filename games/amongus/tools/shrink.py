@@ -5,12 +5,13 @@ from the game's own pictures) and writes the small src/data.bin and src/data.h t
     python3 -I tools/shrink.py
 
 Everything is only resampled, requantised, packed or dropped, nothing drawn anew:
-* the ship's floor at a quarter of its size (drawn 4x), 48 colours for the whole ship, in blocks of 32x32 texels
-  packed with DEFLATE, unpacked into a small cache around the camera (res.c); the masks of what stands in front and
-  of the consoles at that size too
+* the ship's floor at half its size (drawn 2x), 40 colours for the whole ship, in blocks of 32x32 texels each packed
+  on its own (games/common/np_px.py, from probabilities trained on all of them), unpacked into a cache around the
+  camera (res.c); the consoles' outlines at that size too, the masks of what stands in front at a quarter
 * the tasks' panels at a third of their size (drawn 3x), 8 colours (the wires' 16), their pieces at half size or
   full size when small, 8 colours; the meeting's tablet, the kill's flames, the title's logo, the map...: smaller,
-  16 colours or fewer. Packed together by screen ("banks", unpacked into RAM when the screen shows)
+  16 colours or fewer. Packed together by screen ("banks", unpacked into RAM when the screen shows): their heads and
+  colours as they are, their pixels as pictures (games/common/np_px.py: each pixel from its neighbours)
 * the players: 16 mixes of body, visor and shadow (4 bits a pixel), half the walk's frames, a third of the ghost's;
   the kill: a third of its frames at half size; the doors and vents: a third of their frames at half size
 * the fonts: 2-bit coverage; the huge one dropped (the big one drawn 2x instead)
@@ -27,6 +28,9 @@ import zlib
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "common"))
+import np_px  # noqa: E402  (the packer of games/common/np_px.h)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
 FULL_BIN = os.path.join(ROOT, "art", "full.bin")
@@ -34,9 +38,12 @@ FULL_H = os.path.join(ROOT, "art", "full.h")
 OUT_BIN = os.path.join(ROOT, "src", "data.bin")
 OUT_H = os.path.join(ROOT, "src", "data.h")
 
-SHIP_S = 4          # the ship's floor: a texel is 4x4 screen pixels
+SHIP_S = 2          # the ship's floor: a texel is 2x2 screen pixels
 SHIP_BLOCK = 32     # texels a block side
-SHIP_COLORS = 48
+SHIP_COLORS = 40
+SHIP_BITS = 6       # (SHIP_COLORS of them)
+SHIP_INIT = [0]     # where the ship's starting probabilities are in its blob
+MASK_S = 4          # what stands in front (drawn again over who's behind it): a bit for 4x4 screen pixels
 
 # (knobs for trying sizes: SHRINK="bg_s=3 bg_c=8")
 KNOB = dict(bg_s=3, bg_c=8, part_c=8, part_area=200, hud_c=8, flame_s=3, kill_step=3)
@@ -61,11 +68,6 @@ def unzip(b):
     out = zlib.decompressobj(-15).decompress(b[4:])
     assert len(out) == size
     return out
-
-
-def zpack(raw):
-    c = zlib.compressobj(9, zlib.DEFLATED, -15, 9)
-    return c.compress(raw) + c.flush()
 
 
 class Full:
@@ -257,7 +259,8 @@ def pack_bits(idx, bpp):
 # ---- a picture: Pic {u16 w, h; i16 ox, oy; u8 ncolors, flags, scale, pad}, colours, alphas, pixels ----
 
 def pic_bytes(w, h, ox, oy, scale, pal, idx, flags):
-    """w, h, ox, oy on the screen; idx (h/scale, w/scale) stored pixels; pal (n, 4) RGBA or None (P_MIX)"""
+    """w, h, ox, oy on the screen; idx (h/scale, w/scale) stored pixels; pal (n, 4) RGBA or None (P_MIX). The
+    picture as segments of np_px.pack(): its head and colours as they are, its pixels as a picture"""
     n = len(pal) if pal is not None else 16
     bpp = 2 if flags & P_2BIT else 4 if flags & P_4BIT else 8
     head = struct.pack("<HHhhBBBB", w, h, ox, oy, n & 255, flags, scale, 0)
@@ -266,9 +269,35 @@ def pic_bytes(w, h, ox, oy, scale, pal, idx, flags):
         body += struct.pack("<%dH" % len(pal), *[rgb565(*c[:3]) for c in pal])
         body += bytes(int(c[3]) for c in pal)
         body += b"\0" * (-(len(head) + len(body)) % 4)
-    body += pack_bits(idx, bpp)
-    b = head + body
-    return b + b"\0" * (-len(b) % 4)
+    bits = max(1, (n - 1).bit_length())
+    segs = [("raw", head + body), ("img", np.asarray(idx, np.int64), bits, bpp, True, True)]
+    size = len(head) + len(body) + len(pack_bits(idx, bpp))
+    if size % 4:
+        segs.append(("raw", b"\0" * (-size % 4)))
+    return segs
+
+
+PX_MAXW = [0]   # the widest picture packed (np_px_unpack()'s rows)
+PX_BITS, PX_LIT = 4, 4   # (np_px_unpack()'s pictures: 4 bits a pixel at most, their colours in the context of the left one's)
+
+
+def packed_blob(segs):
+    """a packed blob: its size unpacked, then np_px.pack()'s stream"""
+    key = id(segs)
+    if key not in _PACKED:
+        for sg in segs:
+            if sg[0] == "img":
+                PX_MAXW[0] = max(PX_MAXW[0], np.asarray(sg[1]).shape[1])
+        z, raw = np_px.pack(segs, PX_BITS, PX_LIT)
+        _PACKED[key] = (segs, struct.pack("<I", len(raw)) + z)
+    return _PACKED[key][1]
+
+
+_PACKED = {}
+
+
+def seg_len(segs):
+    return sum(len(s[1]) if s[0] == "raw" else len(np_px.layout(s[1], s[3], s[4], s[5])) for s in segs)
 
 
 def make_pic(rgba, ox, oy, scale=1, colors=16, opaque=False):
@@ -358,6 +387,11 @@ def make_ship(full):
     TH, TW = small.shape[:2]
     clear = small[:, :, 3] < 128
     pal, idx = quantize(small[~clear].reshape(-1, 4), SHIP_COLORS - 1, alpha=False)
+    # (the colours from dark to light: the bits of neighbouring colours alike, which packs a little better)
+    order = np.argsort(pal[:, 0].astype(int) * 30 + pal[:, 1].astype(int) * 59 + pal[:, 2].astype(int) * 11, kind="stable")
+    inv = np.empty_like(order)
+    inv[order] = np.arange(len(order))
+    pal, idx = pal[order], inv[idx]
     full_idx = np.zeros((TH, TW), np.uint8)
     full_idx[~clear] = idx + 1
     pal = np.vstack([np.zeros((1, 4), np.uint8), pal])
@@ -365,26 +399,36 @@ def make_ship(full):
     bw, bh = (TW + B - 1) // B, (TH + B - 1) // B
     grid = np.zeros((bh * B, bw * B), np.uint8)
     grid[:TH, :TW] = full_idx
-    offs, streams = [], b""
-    for by in range(bh):
-        for bx in range(bw):
-            blk = grid[by * B:(by + 1) * B, bx * B:(bx + 1) * B]
-            if not blk.any():
-                offs.append(0)
-                continue
-            z = zpack(blk.tobytes())
-            offs.append(len(streams) + 1)
-            streams += z
-    # {u16 tw, th (texels), bw, bh (blocks); u16 colours[64]}, u32 where each block's stream starts (0: empty), the
-    # streams (each to the next one's start)
+    blocks = [[grid[by * B:(by + 1) * B, bx * B:(bx + 1) * B] for bx in range(bw)] for by in range(bh)]
+    # each block packed on its own (np_px_image(), 6 bits), from probabilities trained on all of them
+    init = np_px.train([(blk, SHIP_BITS) for row in blocks for blk in row if blk.any()], SHIP_BITS)
+    # {u16 tw, th (texels), bw, bh (blocks); u16 colours[SHIP_COLORS]}, u32 where each row of blocks' streams starts
+    # (bh + 1), u16 where each block's stream starts in its row and where the row ends (bh x (bw + 1): empty when
+    # it ends where it starts), the starting probabilities, the streams
     head = struct.pack("<HHHH", TW, TH, bw, bh)
     head += struct.pack("<%dH" % SHIP_COLORS, *([rgb565(*c[:3]) for c in pal] + [0] * (SHIP_COLORS - len(pal))))
-    n0 = len(head) + 4 * (len(offs) + 1)
-    table = [n0 + o - 1 if o else 0 for o in offs]
-    end = n0 + len(streams)
-    blob = head + struct.pack("<%dI" % (len(offs) + 1), *(table + [end])) + streams
+    n0 = len(head) + 4 * (bh + 1) + 2 * bh * (bw + 1)
+    n0 += -n0 % 4
+    init_at = n0
+    pos = n0 + len(init)
+    rows, rel, streams = [], [], b""
+    for by in range(bh):
+        rows.append(pos + len(streams))
+        at = len(streams)
+        for bx in range(bw):
+            rel.append(len(streams) - at)
+            blk = blocks[by][bx]
+            if blk.any():
+                z = np_px.pack_image(blk, SHIP_BITS, SHIP_BITS, 0, init, 2) or b"\0"
+                streams += z
+        rel.append(len(streams) - at)
+        assert rel[-1] < 65536
+    rows.append(pos + len(streams))
+    blob = head + struct.pack("<%dI" % (bh + 1), *rows) + struct.pack("<%dH" % len(rel), *rel)
+    blob += b"\0" * (n0 - len(blob)) + bytes(init) + streams
     print("ship: %dx%d texels (1/%d), %d colours, %dx%d blocks, %d stored, %d bytes" % (
-        TW, TH, S, len(pal), bw, bh, sum(1 for o in offs if o), len(blob)))
+        TW, TH, S, len(pal), bw, bh, sum(1 for row in blocks for blk in row if blk.any()), len(blob)))
+    SHIP_INIT[0] = init_at
     return blob, (TW, TH), outside
 
 
@@ -397,29 +441,30 @@ def shrink_mask(bits_rows, w, h, S, x, y):
     big[y - ty0 * S:y - ty0 * S + h, x - tx0 * S:x - tx0 * S + w] = m
     t = big.reshape(ty1 - ty0, S, tx1 - tx0, S).mean((1, 3)) >= 0.5
     tw, th = tx1 - tx0, ty1 - ty0
-    padw = (tw + 7) // 8 * 8
-    t = np.hstack([t, np.zeros((th, padw - tw), bool)])
-    return np.packbits(t, axis=1, bitorder="little").tobytes(), tx0, ty0, tw, th
+    return [("img", t.astype(np.int64), 1, 1, False, True)], tx0, ty0, tw, th
 
 
 # ---- fonts: Font {first, count, height, ascent}, Glyph {w, h, x, y, adv, u16 off}[], 2-bit coverage ----
 
 def make_font(F):
-    bits = b""
+    """the font as segments of np_px.pack(): its head and glyphs' boxes, then each glyph's coverage as a picture"""
+    nbits = 0
     heads = b""
+    imgs = []
     for g in F["glyphs"]:
         cov = g["cov"]
         if g["w"] == 0 or g["h"] == 0:
             heads += struct.pack("<BBbbBBH", 0, 0, 0, 0, g["adv"], 0, 0)
             continue
-        q = (cov.astype(np.int32) * 3 + 7) // 15     # 0-15 to 0-3
-        v = q.reshape(-1)
-        v = np.concatenate([v, np.zeros(-len(v) % 4, np.int32)])
-        packed = bytes(((v[0::4] << 6) | (v[1::4] << 4) | (v[2::4] << 2) | v[3::4]).astype(np.uint8))
-        heads += struct.pack("<BBbbBBH", g["w"], g["h"], g["x"], g["y"], g["adv"], 0, len(bits))
-        bits += packed
-    out = struct.pack("<BBBB", F["first"], len(F["glyphs"]), F["height"], F["ascent"]) + heads + bits
-    return out + b"\0" * (-len(out) % 4)
+        q = (cov.astype(np.int64) * 3 + 7) // 15     # 0-15 to 0-3
+        heads += struct.pack("<BBbbBBH", g["w"], g["h"], g["x"], g["y"], g["adv"], 0, nbits)
+        imgs.append(("img", q, 2, 2, True, False))
+        nbits += (q.size + 3) // 4
+    head = struct.pack("<BBBB", F["first"], len(F["glyphs"]), F["height"], F["ascent"]) + heads
+    segs = [("raw", head)] + imgs
+    if (len(head) + nbits) % 4:
+        segs.append(("raw", b"\0" * (-(len(head) + nbits) % 4)))
+    return segs
 
 
 # ---- what goes where ----
@@ -438,23 +483,27 @@ def main():
 
     class Bank:
         def __init__(self, name):
-            self.name, self.items, self.raw = name, [], b""
+            self.name, self.items, self.segs, self.size = name, [], [], 0
 
-        def put(self, pid, b):
-            self.items.append((pid, len(self.raw)))
-            self.raw += b
+        def put(self, pid, segs):
+            self.items.append((pid, self.size))
+            self.segs += segs
+            self.size += seg_len(segs)
 
-        def put_raw(self, b):
-            at = len(self.raw)
-            self.raw += b + b"\0" * (-len(b) % 4)
+        def put_raw(self, segs):
+            at = self.size
+            self.put(None, segs)
+            if self.size % 4:
+                self.put(None, [("raw", b"\0" * (-self.size % 4))])
             return at
 
         def close(self):
-            bi = add_blob(self.raw, True, "bank " + self.name)
+            bi = add_blob(self.segs, True, "bank " + self.name)
             for pid, off in self.items:
-                picdir[pid] = (bi, off)
-            print("bank %-10s %6d bytes unpacked, %6d packed" % (self.name, len(self.raw), len(zpack(self.raw))))
-            return bi, len(self.raw)
+                if pid is not None:
+                    picdir[pid] = (bi, off)
+            print("bank %-10s %6d bytes unpacked, %6d packed" % (self.name, self.size, len(packed_blob(self.segs))))
+            return bi, self.size
 
     # what the game draws all the time, packed once and unpacked into RAM when it starts ("core"): the players, the
     # doors, the vents, the fonts, the masks
@@ -618,7 +667,7 @@ def main():
     kill_max = 0
     for pid in kills:
         picdir[pid] = (add_blob(kpics[pid], True, "kill"), 0)
-        kill_max = max(kill_max, len(kpics[pid]))
+        kill_max = max(kill_max, seg_len(kpics[pid]))
     for k in range(NK):
         alias[PKI + k] = PKI + k // KNOB["kill_step"] * KNOB["kill_step"]
         alias[PKV + k] = PKV + k // KNOB["kill_step"] * KNOB["kill_step"]
@@ -639,14 +688,15 @@ def main():
         m = front_re.match(l)
         if m:
             fronts = [tuple(x.strip() for x in r.split(",")) for r in re.findall(r"\{([^{}]*)\}", m.group(1))]
-    masks = b""
+    masks, mlen = [], 0
     new_front = []
     for off, x, y, w, h, z in fronts:
         off, x, y, w, h = int(off), int(x), int(y), int(w), int(h)
         stride = (w + 7) // 8
-        mb, tx, ty, tw, th = shrink_mask(fm[off:off + stride * h], w, h, S, x, y)
-        new_front.append((len(masks), tx, ty, tw, th, z))
+        mb, tx, ty, tw, th = shrink_mask(fm[off:off + stride * h], w, h, MASK_S, x, y)
+        new_front.append((mlen, tx, ty, tw, th, z))
         masks += mb
+        mlen += seg_len(mb)
     front_at = core.put_raw(masks)
     cm = full.raw(d["BLOB_CONS_MASKS"])
     cons_re = re.compile(r"static const ConsPic CONS_PIC\[\d+\] = \{(.*)\};")
@@ -655,13 +705,14 @@ def main():
         m = cons_re.match(l)
         if m:
             cons = [tuple(int(x) for x in r.split(",")) for r in re.findall(r"\{([^{}]*)\}", m.group(1))]
-    cmasks = b""
+    cmasks, mlen = [], 0
     new_cons = []
     for off, x, y, w, h in cons:
         stride = (w + 7) // 8
-        mb, tx, ty, tw, th = shrink_mask(cm[off:off + stride * h], w, h, S, x, y)
-        new_cons.append((len(cmasks), tx, ty, tw, th))
+        mb, tx, ty, tw, th = shrink_mask(cm[off:off + stride * h], w, h, SHIP_S, x, y)
+        new_cons.append((mlen, tx, ty, tw, th))
         cmasks += mb
+        mlen += seg_len(mb)
     cons_at = core.put_raw(cmasks)
     core_blob, core_size = core.close()
     # (the frames dropped: drawn as the one kept next to them)
@@ -672,8 +723,8 @@ def main():
     mix_blob = add_blob(mixtable, False, "mix")
     kmix_blob = add_blob(ktable, False, "mix")
 
-    # data.bin: "AUS2", the counts, where each blob starts (bit 31: packed: its size, then DEFLATE), each picture's
-    # blob and offset in it (bits 31-20 the blob, 19-0 the offset; all ones: none)
+    # data.bin: "AUS3", the counts, where each blob starts (bit 31: packed: its size, then np_px.pack()'s stream), each
+    # picture's blob and offset in it (bits 31-20 the blob, 19-0 the offset; all ones: none)
     npic_all = len(picdir)
     head_len = 16 + 4 * (len(blobs) + 1) + 4 * npic_all
     pos = head_len
@@ -681,7 +732,7 @@ def main():
     offs = []
     for b, packed, _ in blobs:
         if packed:
-            b = struct.pack("<I", len(b)) + zpack(b)
+            b = packed_blob(b)
         body += b"\0" * (-(pos + len(body)) % 4)
         offs.append((pos + len(body)) | (0x80000000 if packed else 0))
         body += b
@@ -694,7 +745,7 @@ def main():
         else:
             assert e[0] < 4096 and e[1] < (1 << 20)
             ent.append(e[0] << 20 | e[1])
-    out = struct.pack("<4sIII", b"AUS2", len(blobs), npic_all, 0) + struct.pack("<%dI" % len(offs), *offs)
+    out = struct.pack("<4sIII", b"AUS3", len(blobs), npic_all, 0) + struct.pack("<%dI" % len(offs), *offs)
     out += struct.pack("<%dI" % npic_all, *ent) + body
     open(OUT_BIN, "wb").write(out)
 
@@ -718,9 +769,15 @@ def main():
     new.append("/* the ship's floor: SHIP_S screen pixels a texel, blocks of SHIP_BLOCK texels; SHIP_OX, SHIP_OY: where"
                " the ship's (0, 0) is, in ship pixels (40 a unit) */")
     new.append("#define SHIP_S %d\n#define SHIP_BLOCK %d\n#define SHIP_COLORS %d" % (S, SHIP_BLOCK, SHIP_COLORS))
+    new.append("#define SHIP_BITS %d\n#define SHIP_INIT %d   /* where the blocks' starting probabilities are */" % (
+        SHIP_BITS, SHIP_INIT[0]))
+    new.append("/* what stands in front: MASK_S screen pixels a bit (the consoles' outlines: SHIP_S) */\n#define MASK_S %d" % MASK_S)
+    new.append("#define PX_MAXW %d   /* the widest picture packed */" % PX_MAXW[0])
+    new.append("#define PX_BITS %d\n#define PX_LIT %d   /* the banks' pictures: their bits a pixel at most, and the"
+               " colours' context */" % (PX_BITS, PX_LIT))
     new.append("#define SHIP_OX %d\n#define SHIP_OY %d" % (d["SHIP_OX"], d["SHIP_OY"]))
-    new.append("/* where an object in front covers the floor, in texels: a bit a texel, rows of whole bytes, lowest bit"
-               " first */")
+    new.append("/* where an object in front covers the floor, a bit for MASK_S x MASK_S pixels, rows of whole bytes, lowest"
+               " bit first */")
     new.append("typedef struct { uint32_t off; int16_t x, y; uint16_t w, h; float z; } FrontRec;")
     new.append("#define N_FRONT %d\nstatic const FrontRec FRONT[%d] = {%s};" % (len(new_front), len(new_front), ", ".join(
         "{%d, %d, %d, %d, %d, %s}" % r for r in new_front)))
@@ -733,7 +790,7 @@ def main():
     tot = {"raw": 0, "packed": 0}
     cats = {}
     for b, packed, tag in blobs:
-        n = len(zpack(b)) + 4 if packed else len(b)
+        n = len(packed_blob(b)) if packed else len(b)
         tot["packed" if packed else "raw"] += n
         t = tag.split()[0] if tag.startswith("bank mg") is False else "bank mg"
         cats[t] = cats.get(t, 0) + n

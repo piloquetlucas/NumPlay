@@ -7,18 +7,21 @@
 #                   terrain, input and physics code against the port's steps too (tests/oracle.cjs, Node)
 #   make data WEB=DIR   src/art.c and src/art.h again, from the web build in DIR (tools/data.py: Python +
 #                       Pillow; the build is only read)
+#   python3 -I tools/shrink.py   src/art.c's pictures packed again from art/full.bin (Python + Pillow + NumPy)
+#   make build EXTRA=-DPERF_BENCH   a dune.nwa that rides each landscape and times its frames (tools/emu.py reads
+#                       perf_land_ms, perf_land_frames and perf_land_first)
 Q ?= @
 CC = arm-none-eabi-gcc
 NWLINK ?= npx --yes -- nwlink@1.0.0
 BUILD_DIR = output
 
-SRC = src/main.c src/game.c src/draw.c src/save.c src/art.c src/plat_eadk.c
-HEADERS = $(wildcard src/*.h) ../common/epsilon_app.h ../common/epsilon_files.h
+SRC = src/main.c src/game.c src/draw.c src/save.c src/art.c src/unpack.c src/plat_eadk.c
+HEADERS = $(wildcard src/*.h) ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_px.h
 
 CFLAGS = -std=gnu11 $(shell $(NWLINK) eadk-cflags-device) -DPLATFORM_DEVICE=1 -DEPSILON_XL=1
 CFLAGS += -Os -Wall -Wextra -Wno-unused-parameter -fno-math-errno -fsingle-precision-constant
 CFLAGS += -fno-tree-loop-distribute-patterns -flto -fno-fat-lto-objects -fwhole-program -fvisibility=internal
-CFLAGS += -ffunction-sections -fdata-sections
+CFLAGS += -ffunction-sections -fdata-sections $(EXTRA)
 LDFLAGS = -Wl,--relocatable -nostartfiles --specs=nano.specs
 LDFLAGS += -Wl,-e,main -Wl,-u,eadk_app_name -Wl,-u,eadk_app_icon -Wl,-u,eadk_api_level
 LDFLAGS += -Wl,--gc-sections -flinker-output=nolto-rel
@@ -51,7 +54,7 @@ $(BUILD_DIR):
 	$(Q) mkdir -p $@
 
 # on a computer: tests/play.c runs the game with scripted keys, checks it and saves pictures
-HOST_SRC = tests/play.c src/draw.c src/save.c src/art.c
+HOST_SRC = tests/play.c src/draw.c src/save.c src/art.c src/unpack.c
 HOST_FLAGS = -std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Isrc -DHOST
 host: build/play
 build/play: $(HOST_SRC) src/main.c src/game.c $(HEADERS)
@@ -71,6 +74,6 @@ clean:
 # the other targets (platform/port.mk): make port TARGET=sdl, web, nspire, ti84ce
 PORT_ID = dune
 PORT_NAME = Dune
-PORT_SRC = src/main.c src/game.c src/draw.c src/save.c src/art.c src/plat_eadk.c
+PORT_SRC = src/main.c src/game.c src/draw.c src/save.c src/art.c src/unpack.c src/plat_eadk.c
 PORT_FLAGS = -DEPSILON_XL=1
 -include ../../platform/port.mk

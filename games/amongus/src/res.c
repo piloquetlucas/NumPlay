@@ -1,8 +1,8 @@
-/* Among Us: the pictures, fonts and the ship in data.bin: "AUS2", the counts, where each blob starts (bit 31: packed,
- * its size then DEFLATE), then each picture's blob and offset in it. Packed blobs are unpacked into RAM when needed:
- * the ship's blocks around the camera, a screen's bank of pictures, the kill's frames. */
+/* Among Us: the pictures, fonts and the ship in data.bin: "AUS3", the counts, where each blob starts (bit 31: packed,
+ * its size then games/common/np_px.h's stream), then each picture's blob and offset in it. Packed blobs are unpacked
+ * into RAM when needed: the ship's blocks around the camera, a screen's bank of pictures, the kill's frames. */
 #include <string.h>
-#include "inflate.h"
+#include "../../common/np_px.h"
 #include "res.h"
 
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -27,14 +27,29 @@ static uint32_t arena_words[ARENA / 4];
 static int slot_id[3] = {-1, -1, -1};
 int res_bank_loads;
 
+/* the unpacker's probabilities and rows (np_px.h) */
+#define PX_PROBS_BANKS NP_PX_PROBS(PX_BITS, PX_LIT)
+#define PX_PROBS_SHIP NP_PX_PROBS(SHIP_BITS, 0)
+static uint16_t px_probs[PX_PROBS_BANKS > PX_PROBS_SHIP ? PX_PROBS_BANKS : PX_PROBS_SHIP];
+static uint8_t px_rows[3 * (PX_MAXW + 3)];
+
+/* packed blob id into dst (cap bytes at most): its size, or -1 */
+static int32_t unpack_blob(int id, uint8_t *dst, uint32_t cap) {
+  const uint8_t *z = (const uint8_t *)blob(id);
+  uint32_t size = rd32(z), zlen = (blob_at(id + 1) & 0x7FFFFFFF) - (blob_at(id) & 0x7FFFFFFF) - 4;
+  if (size > cap) return -1;
+  np_px m;
+  np_px_begin(&m, z + 4, zlen, px_probs, PX_BITS, PX_LIT, 0, 0);
+  int32_t n = np_px_unpack(&m, dst, cap, px_rows, PX_MAXW);
+  return n == (int32_t)size ? n : -1;
+}
+
 static const void *unpack(int id, int slot) {
   uint8_t *dst = RAM + (slot ? SMALL_AT + (slot - 1) * SMALL : BANK_AT);
   if (slot_id[slot] == id) return dst;
-  const uint8_t *z = (const uint8_t *)blob(id);
-  uint32_t size = rd32(z), cap = slot ? SMALL : BANK_MAX;
-  uint32_t zlen = (blob_at(id + 1) & 0x7FFFFFFF) - (blob_at(id) & 0x7FFFFFFF) - 4;
+  uint32_t cap = slot ? SMALL : BANK_MAX;
   if (!slot) res_bank_loads++;
-  if (size > cap || inflate_raw(z + 4, zlen, dst, cap) != (int32_t)size) {
+  if (unpack_blob(id, dst, cap) < 0) {
     /* (never with the game's own data) */
     memset(dst, 0, 16);
     slot_id[slot] = -1;
@@ -48,9 +63,7 @@ static uint32_t core_words[(CORE_SIZE + 3) / 4];
 static bool core_made;
 const uint8_t *core(uint32_t off) {
   if (!core_made) {
-    const uint8_t *z = (const uint8_t *)blob(CORE_BLOB);
-    uint32_t zlen = (blob_at(CORE_BLOB + 1) & 0x7FFFFFFF) - (blob_at(CORE_BLOB) & 0x7FFFFFFF) - 4;
-    inflate_raw(z + 4, zlen, (uint8_t *)core_words, CORE_SIZE);
+    unpack_blob(CORE_BLOB, (uint8_t *)core_words, CORE_SIZE);
     core_made = true;
   }
   return (const uint8_t *)core_words + off;
@@ -75,18 +88,36 @@ static int16_t ship_tag[SHIP_SLOTS] = {[0 ... SHIP_SLOTS - 1] = -1};
 static int tmp_tag = -1;
 static bool cams_made;
 
-static const uint8_t *block_unpack(int b, uint8_t *dst) {
+/* block b's stream: where it starts in the ship's blob, and its length (0: space) */
+static uint32_t block_stream(int b, uint32_t *len) {
   const uint8_t *s = (const uint8_t *)blob(BLOB_SHIP);
   const ShipHead *H = ship_head();
-  const uint8_t *offs = s + sizeof(ShipHead);
-  uint32_t at = rd32(offs + 4 * b), end = rd32(offs + 4 * (H->bw * H->bh));
-  if (!at) return 0;
-  if (inflate_raw(s + at, end - at, dst, SHIP_BLOCK * SHIP_BLOCK) != SHIP_BLOCK * SHIP_BLOCK)
-    memset(dst, 0, SHIP_BLOCK * SHIP_BLOCK);   /* (never with the game's own data) */
+  int by = b / H->bw, bx = b - by * H->bw;
+  const uint8_t *rel = s + sizeof(ShipHead) + 4 * (H->bh + 1) + 2 * (by * (H->bw + 1) + bx);
+  uint32_t a = (uint32_t)(rel[0] | rel[1] << 8), e = (uint32_t)(rel[2] | rel[3] << 8);
+  *len = e - a;
+  return rd32(s + sizeof(ShipHead) + 4 * by) + a;
+}
+
+static void block_row(void *ctx, int y, const uint8_t *row) {
+  memcpy((uint8_t *)ctx + y * SHIP_BLOCK, row, SHIP_BLOCK);
+}
+
+static const uint8_t *block_unpack(int b, uint8_t *dst) {
+  uint32_t len, at = block_stream(b, &len);
+  if (!len) return 0;
+  const uint8_t *s = (const uint8_t *)blob(BLOB_SHIP);
+  np_px m;
+  np_px_begin(&m, s + at, len, px_probs, SHIP_BITS, 0, s + SHIP_INIT, 2);
+  np_px_image(&m, SHIP_BLOCK, SHIP_BLOCK, SHIP_BITS, px_rows, block_row, dst);
   return dst;
 }
 
-static bool block_empty(int b) { return !rd32((const uint8_t *)blob(BLOB_SHIP) + sizeof(ShipHead) + 4 * b); }
+static bool block_empty(int b) {
+  uint32_t len;
+  block_stream(b, &len);
+  return !len;
+}
 
 void ship_prepare(int cx, int cy) {
   const ShipHead *H = ship_head();

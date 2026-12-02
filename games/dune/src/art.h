@@ -5,7 +5,8 @@
 
 /* 4-bit pictures with 16 colours (index 0 transparent): stored as they are, or as rows of runs */
 typedef struct { uint16_t w, h; const uint16_t *pal; const uint8_t *px; } dn_raw;
-/* (w, h: the size it's drawn at; kept at 1 / z of it: rows holds h / z rows, rounded up, of w / z pixels) */
+/* (w, h: the size it's drawn at; kept at 1 / z of it: rows holds h / z rows, rounded up, of w / z pixels;
+   rows and data in RAM, unpacked from art_packed by unpack.c while its landscape or the shop shows) */
 typedef struct { uint16_t w, h; const uint16_t *pal; const uint16_t *rows; const uint8_t *data; uint8_t z; } dn_rle;
 /* white pictures: 4-bit coverage (drawn z times as big by mask_scaled(); z = 1 for mask()) */
 typedef struct { uint16_t w, h; const uint8_t *px; uint8_t z; } dn_mask;
@@ -59,61 +60,61 @@ extern const dn_mask art_lock;
 extern const int8_t art_logo_dx, art_logo_dy;
 extern const dn_mask art_logo;
 extern const dn_mask art_guide;
-extern const dn_rle art_card0;
-extern const dn_rle art_preview0;
-extern const dn_rle art_card1;
-extern const dn_rle art_preview1;
-extern const dn_rle art_card2;
-extern const dn_rle art_preview2;
-extern const dn_rle art_card3;
-extern const dn_rle art_preview3;
-extern const dn_rle art_card4;
-extern const dn_rle art_preview4;
-extern const dn_rle art_card5;
-extern const dn_rle art_preview5;
-extern const dn_rle art_card6;
-extern const dn_rle art_preview6;
+extern dn_rle art_card0;
+extern dn_rle art_preview0;
+extern dn_rle art_card1;
+extern dn_rle art_preview1;
+extern dn_rle art_card2;
+extern dn_rle art_preview2;
+extern dn_rle art_card3;
+extern dn_rle art_preview3;
+extern dn_rle art_card4;
+extern dn_rle art_preview4;
+extern dn_rle art_card5;
+extern dn_rle art_preview5;
+extern dn_rle art_card6;
+extern dn_rle art_preview6;
 extern const dn_rle *const art_cards[7];
 extern const dn_rle *const art_previews[7];
-extern const dn_rle art_sky0_pic;
-extern const dn_rle art_sky1_pic;
-extern const dn_rle art_sky4_pic;
-extern const dn_rle art_sky5_pic;
-extern const dn_rle art_dunes;
-extern const dn_rle art_moon;
-extern const dn_rle art_land1;
-extern const dn_rle art_land2;
-extern const dn_rle art_sun;
-extern const dn_rle art_hills_far;
-extern const dn_rle art_vulcan;
-extern const dn_rle art_vulcan_fire;
-extern const dn_rle art_hills_close;
-extern const dn_rle art_mush1;
-extern const dn_rle art_mush_far;
-extern const dn_rle art_mush_purple;
-extern const dn_rle art_mush_close;
-extern const dn_rle art_stars;
-extern const dn_rle art_planet0;
-extern const dn_rle art_planet1;
-extern const dn_rle art_planet2;
-extern const dn_rle art_planet3;
-extern const dn_rle art_planet4;
-extern const dn_rle art_snow_far;
-extern const dn_rle art_snow_close;
-extern const dn_rle art_flakes2;
-extern const dn_rle art_flakes1;
-extern const dn_rle art_candy_far;
-extern const dn_rle art_candy_close;
-extern const dn_rle art_candy1;
-extern const dn_rle art_candy2;
-extern const dn_rle art_candy3;
-extern const dn_rle art_cloud;
-extern const dn_rle art_earth0;
-extern const dn_rle art_earth1;
-extern const dn_rle art_earth2;
-extern const dn_rle art_earth3;
-extern const dn_rle art_earth4;
-extern const dn_rle art_earth6;
+extern dn_rle art_sky0_pic;
+extern dn_rle art_sky1_pic;
+extern dn_rle art_sky4_pic;
+extern dn_rle art_sky5_pic;
+extern dn_rle art_dunes;
+extern dn_rle art_moon;
+extern dn_rle art_land1;
+extern dn_rle art_land2;
+extern dn_rle art_sun;
+extern dn_rle art_hills_far;
+extern dn_rle art_vulcan;
+extern dn_rle art_vulcan_fire;
+extern dn_rle art_hills_close;
+extern dn_rle art_mush1;
+extern dn_rle art_mush_far;
+extern dn_rle art_mush_purple;
+extern dn_rle art_mush_close;
+extern dn_rle art_stars;
+extern dn_rle art_planet0;
+extern dn_rle art_planet1;
+extern dn_rle art_planet2;
+extern dn_rle art_planet3;
+extern dn_rle art_planet4;
+extern dn_rle art_snow_far;
+extern dn_rle art_snow_close;
+extern dn_rle art_flakes2;
+extern dn_rle art_flakes1;
+extern dn_rle art_candy_far;
+extern dn_rle art_candy_close;
+extern dn_rle art_candy1;
+extern dn_rle art_candy2;
+extern dn_rle art_candy3;
+extern dn_rle art_cloud;
+extern dn_rle art_earth0;
+extern dn_rle art_earth1;
+extern dn_rle art_earth2;
+extern dn_rle art_earth3;
+extern dn_rle art_earth4;
+extern dn_rle art_earth6;
 extern const dn_sky *const art_skies[7];
 extern const dn_rle *const art_earths[7];
 extern const dn_ball_info art_ball_info_[26];
@@ -124,4 +125,24 @@ extern const dn_font art_f32;
 extern const dn_font art_f39;
 extern const dn_font art_d18;
 extern const dn_font art_d50;
+/* ---- the pictures of runs, packed (tools/shrink.py, games/common/np_px.h): art_groups[g] to art_groups[g + 1] in art_packed are
+   group g's: the landscapes' 0 to 6, the shop's cards 7, the previews 8 to 14. n: its packed bytes; ram: its rows and runs */
+typedef struct { dn_rle *p; const uint8_t *z; uint16_t n, ram; } dn_packed;
+extern const dn_packed art_packed[53];
+extern const uint8_t art_groups[16];
+/* the small pictures' pixels (dn_raw's and dn_mask's px), unpacked from art_ram_z at the start */
+extern uint8_t art_ram[21631];
+extern const uint8_t art_ram_z[10430];
+#define DN_LAND_RAM 22068
+#define DN_CARDS_RAM 6354
+#define DN_PREVIEW_RAM 1476
+#define DN_PACKED_W 819
+#define DN_PACKED 53
+/* the small pictures, then the pictures of a landscape, of the shop's cards, of a preview: unpacked if they   aren't (unpack.c) */
+void dn_art_start(void);
+void dn_art_land(int land);
+void dn_art_cards(void);
+void dn_art_preview(int i);
+/* (the tests) the group a picture is in, unpacked */
+void dn_art_of(const dn_rle *p);
 #endif
