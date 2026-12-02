@@ -12,7 +12,7 @@ import sys
 RECORDS = {"MATERIALS": "fffffB3x", "PAIRS": "BB2xff", "SHAPES": "BBhhhf12f", "TYPES": "HBBHBBf", "TYPE_SPRITES": "4H",
            "TYPE_ORDER": None, "LEVELS": "IHHHBB", "LEVEL_STREAMS": None, "EPISODES": "HH", "STORY_BEFORE": None,
            "STORY_AFTER": None, "EPISODE_PICS": "H", "STORY_PICS": "H", "GOLDEN": None, "UNLOCKS": "H",
-           "PICTURES": "IHHhhHBB", "PIXELS": None, "PALETTES": "H", "BACKGROUNDS": "HHHH" + "HHffff" * 8}
+           "PICTURES": "HHHhhHBB", "PIXELS": None, "PALETTES": "H", "BACKGROUNDS": "HHHH" + "HHffff" * 8}
 
 
 def convert(b, h):

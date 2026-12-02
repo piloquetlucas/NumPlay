@@ -458,15 +458,23 @@ static void data(void) {
   res_section(D_PICTURES, &n_pics);
   CHECK(n_pics / sizeof(Pic) == PICTURE_COUNT, "the picture table holds PICTURE_COUNT");
   int small = 0;
+  uint32_t ram = 0;
   for (int i = 0; i < PICTURE_COUNT; i++) {
     const Pic *p = res_pic(i);
-    int bits = p->flags & PIC_2BIT ? 2 : 4;
-    CHECK(p->w > 0 && p->h > 0 && p->k >= 1 && p->k <= 3 && p->flags <= 3, "picture %d: its size", i);
-    CHECK(p->off + ((uint32_t)p->w * p->h * (uint32_t)bits + 7) / 8 <= pix_n, "picture %d: in the pixels", i);
-    CHECK((p->pal + (1u << bits)) * 2 <= pal_n, "picture %d: in the colours", i);
-    small += p->k > 1;
+    CHECK(p->w > 0 && p->h > 0 && p->w <= 512 && p->k10 >= 10 && p->k10 <= 30 && p->flags <= 1, "picture %d: its size",
+          i);
+    CHECK(p->off <= pix_n && (i + 1 == PICTURE_COUNT || res_pic(i + 1)->off >= p->off), "picture %d: in the pixels",
+          i);
+    CHECK((p->pal + 16u) * 2 <= pal_n, "picture %d: in the colours", i);
+    /* (read back: its indices inside its colours) */
+    const uint8_t *px = res_pic_pixels(p);
+    CHECK(px != 0, "picture %d: read back", i);
+    ram += (((uint32_t)p->w * p->h + 1) / 2 + 3) & ~3u;
+    small += p->k10 > 10;
   }
   CHECK(small * 2 > PICTURE_COUNT, "most pictures are made smaller (%d of %d)", small, PICTURE_COUNT);
+  printf("pictures: %d, %u bytes of pixels coded in %u, read back in %d bytes at most\n", PICTURE_COUNT,
+         (unsigned)ram, (unsigned)pix_n, PIC_CACHE);
   for (int t = 0; t < TYPE_COUNT; t++) {
     const TypeArt *a = res_type_art(t);
     CHECK(a->first == 0xFFFF || a->first + a->frames <= PICTURE_COUNT, "type %d: its pictures", t);

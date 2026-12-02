@@ -7,10 +7,11 @@ The full build (all 429 levels, every picture at full size) is about 1.6 MB; thi
 budget (about 100 KB of data). It keeps:
   * the first EPISODES episodes (Poached Eggs and Mighty Hoax: 105 levels), and only what they use: their object
     types, materials, shapes, themes and pictures. The others need the full build.
-  * every picture at half its size (a quarter of its pixels), drawn twice as big (Pic.k), in 15 colours and a
-    see-through one, the pictures of one object sharing their colours (D_PALETTES; one set for all the wood, stone,
-    ice, pigs and ground). The menus' backdrop at a third of its size in 4 colours (2 bits a pixel). The comics of
-    the story are left out.
+  * the objects' pictures at 2/3 of their size (5.3 pixels a meter, about what the screen shows), the interface's and
+    the themes' layers at their size (the menus' backdrop at half), drawn as big as before (Pic.k10), in 15 colours and a see-through one,
+    the pictures of one object sharing their colours (D_PALETTES; one set for all the wood, stone, ice, pigs and
+    ground); their pixels coded (code_picture: an adaptive range coder, each pixel by its neighbours), read back
+    into memory when the game draws them (src/res.c). The comics of the story are left out.
   * the levels coded with an adaptive range coder (tools/rc.py, tools/levels.py; src/lvl.c reads them): positions to
     2 mm (LEVEL_Q; they were to the mm), angles to the hundredth of a degree. The ground's merged rectangles and which
     objects are scenery are worked out again when a level loads (src/lvl.c), as tools/pack.py did.
@@ -37,10 +38,8 @@ STORIES = os.environ.get("STORIES", "0") == "1"
 UI = ["LOGO", "MENU_BG", "LEVELOVERWIN_BUTTON_RESTART", "LEVELOVERWIN_BUTTON_MENU", "LEVELOVERWIN_BUTTON_NEXTLEVEL",
       "LEVELSELECTION_LOCK", "ASSET_FEATHER", "LEVELEND_FEATHER", "BIRD_SARDINE", "SMOKE_BIG_2", "SMOKE_SMALL_1",
       "EXPLOSION_3", "SLINGSHOT_01_BACK", "SLINGSHOT_01_FRONT"]
-# drawn at their size on the screen (no smaller), and in 2 bits a pixel
-FULL_SIZE = {"LEVELSELECTION_LOCK", "ASSET_FEATHER", "BIRD_SARDINE"}
-TWO_BITS = {"MENU_BG"}
-THIRD = {"MENU_BG"}   # (at a third of its size: the menus' backdrop)
+# the objects' pictures at 2/3 of their size: 5.3 pixels a meter, about what the screen shows (they were made at 8)
+OBJECT_K = 1.5
 # types the code names
 NEEDED_TYPES = ["GROUND_HILLS", "SLINGSHOT", "BIRD_SARDINE", "BIRD_ME", "MISC_FOOD_EGG", "BIRD_WHITE", "BIRD_GREEN"]
 SAVE_LEVELS = 429
@@ -137,9 +136,29 @@ def read_full(bin_path, h_path):
 
 # ------------------------------------------------------------------ pictures
 def shrink_rgba(a, k):
-    """k x k pixels to one (their average, weighted by how see-through they are); see-through under half"""
+    """k x k pixels to one (their average, weighted by how see-through they are); see-through under half. k may be
+    a fraction p / q (1.6: 8 / 5): the picture then grows to a whole number of p pixels (see-through ones, or its
+    edge's when it is opaque) so that it is made exactly q / p as big, each new pixel the average of the old ones it
+    covers (and parts of them)"""
     if k == 1:
         return a.copy()
+    if k != int(k):
+        from fractions import Fraction
+        f = Fraction(k).limit_denominator(16)
+        h, w = a.shape[:2]
+        H, W = -(-h // f.numerator) * f.numerator, -(-w // f.numerator) * f.numerator
+        a = np.pad(a, ((0, H - h), (0, W - w), (0, 0)), mode="edge" if a[..., 3].min() == 255 else "constant")
+        h, w = H, W
+        nw, nh = w * f.denominator // f.numerator, h * f.denominator // f.numerator
+        al = a[..., 3:4].astype(np.float32) / 255
+        p = np.concatenate([a[..., :3] * al, al * 255], -1).astype(np.float32)
+        q = np.stack([np.asarray(Image.fromarray(p[..., i]).resize((nw, nh), Image.BOX)) for i in range(4)], -1)
+        alpha = q[..., 3] / 255
+        out = np.zeros((nh, nw, 4), np.uint8)
+        out[..., :3] = np.clip(np.round(q[..., :3] / np.maximum(alpha[..., None], 1e-6)), 0, 255)
+        out[..., 3] = np.where(alpha >= 0.5, 255, 0)
+        return out
+    k = int(k)
     h, w = a.shape[:2]
     H, W = -(-h // k), -(-w // k)
     pad = np.zeros((H * k, W * k, 4), np.float64)
@@ -180,9 +199,46 @@ def to565(pal):
     return [rgb565(*np.clip(np.round(c), 0, 255)) for c in pal]
 
 
+# ------------------------------------------------------------------ the pictures' pixels, coded
+# Each picture's colour indices (4 bits) row by row, with LZMA's adaptive binary range coder (tools/rc.py): an index as
+# a tree of 4 bits, its probabilities chosen by the index left of it and the one above it (16 x 16 contexts of 16).
+# src/res.c reads a picture back into the memory it keeps them in when it is first drawn (or before: res_warm).
+PIC_PROBS = 16 * 16 * 16
+
+
+def code_picture(idx):
+    """the stream of a picture's indices (h x w, under 16)"""
+    e = rc.Encoder()
+    e.p = [rc.ONE // 2] * PIC_PROBS
+    h, w = idx.shape
+    for y in range(h):
+        for x in range(w):
+            left = idx[y, x - 1] if x else (idx[y - 1, 0] if y else 0)
+            above = idx[y - 1, x] if y else 0
+            e.tree((int(left) * 16 + int(above)) * 16, int(idx[y, x]), 4)
+    return e.finish()
+
+
+def decode_picture(data, w, h):
+    """(tools only: the check that a stream comes back)"""
+    d = rc.Decoder(data)
+    d.p = [rc.ONE // 2] * PIC_PROBS
+    out = np.zeros((h, w), np.uint8)
+    for y in range(h):
+        for x in range(w):
+            left = out[y, x - 1] if x else (out[y - 1, 0] if y else 0)
+            above = out[y - 1, x] if y else 0
+            base, node = (int(left) * 16 + int(above)) * 16, 1
+            for _ in range(4):
+                node = node * 2 + d.bit(base + node)
+            out[y, x] = node - 16
+    return out
+
+
 class Packer:
     def __init__(self):
-        self.rows = []          # (off, w, h, px4, py4, pal, flags, k)
+        self.rows = []          # (off, w, h, px4, py4, pal, flags, k10)
+        self.idx = []           # each picture's indices (the preview's)
         self.pixels = bytearray()
         self.palettes = []      # RGB565 colours
         self.pal_at = {}
@@ -195,7 +251,7 @@ class Packer:
         return self.pal_at[key]
 
     def group(self, items, two_bits=False):
-        """pictures sharing their colours: [(rgba, px4, py4, opaque, k)]; their indices"""
+        """pictures sharing their colours: [(rgba, px4, py4, opaque, k)]; their indices (two_bits: in 4 colours)"""
         bits = 2 if two_bits else 4
         opaque = all(o for _, _, _, o, _ in items)
         n = (1 << bits) - (0 if opaque else 1)
@@ -216,36 +272,32 @@ class Packer:
             idx = d.argmin(axis=1) + (0 if opaque else 1)
             if not opaque:
                 idx[s[..., 3].reshape(-1) == 0] = 0
-            idx = idx.astype(np.uint8)
-            per = 8 // bits
-            pad = (-idx.size) % per
-            idx = np.concatenate([idx, np.zeros(pad, np.uint8)]).reshape(-1, per)
-            packed = np.zeros(idx.shape[0], np.uint8)
-            for j in range(per):
-                packed |= idx[:, j] << (j * bits)
-            while len(self.pixels) % 1:
-                self.pixels.append(0)
+            idx = idx.astype(np.uint8).reshape(h, w)
+            stream = code_picture(idx)
+            assert np.array_equal(decode_picture(stream, w, h), idx), "a picture comes back"
             off = len(self.pixels)
-            self.pixels += packed.tobytes()
-            flags = (1 if opaque else 0) | (2 if two_bits else 0)
-            self.rows.append((off, w, h, int(round(px4 / k)), int(round(py4 / k)), pal_index, flags, k))
+            self.pixels += stream
+            flags = 1 if opaque else 0
+            assert abs(10 * k - round(10 * k)) < 1e-6
+            self.rows.append((off, w, h, int(round(px4 / k)), int(round(py4 / k)), pal_index, flags,
+                              int(round(10 * k))))
+            self.idx.append(idx)
             out.append(len(self.rows) - 1)
         return out
 
     def table(self):
-        return b"".join(struct.pack("<IHHhhHBB", *r) for r in self.rows)
+        assert len(self.pixels) < 65536, "the pictures' offsets in 16 bits"
+        return b"".join(struct.pack("<HHHhhHBB", *r) for r in self.rows)
+
+    def ram(self, i):
+        """the bytes a picture takes in the game's memory, read back (4 bits a pixel, a whole number of words)"""
+        return ((self.rows[i][1] * self.rows[i][2] + 1) // 2 + 3) & ~3
 
     def image(self, i):
-        """a packed picture back as RGBA (for the preview)"""
-        off, w, h, px4, py4, pal, flags, k = self.rows[i]
-        bits = 2 if flags & 2 else 4
-        per = 8 // bits
-        b = np.frombuffer(bytes(self.pixels), np.uint8, count=-(-(w * h) // per), offset=off)
-        idx = np.zeros(b.size * per, np.uint8)
-        for j in range(per):
-            idx[j::per] = (b >> (j * bits)) & ((1 << bits) - 1)
-        idx = idx[:w * h].reshape(h, w)
-        cols = self.palettes[pal:pal + (1 << bits)]
+        """a picture back as RGBA (for the preview)"""
+        off, w, h, px4, py4, pal, flags, k10 = self.rows[i]
+        idx = self.idx[i]
+        cols = self.palettes[pal:pal + 16]
         lut = np.array([rgb_of(c) + ((255,) if (j or flags & 1) else (0,)) for j, c in enumerate(cols)], np.uint8)
         return lut[idx]
 
@@ -367,27 +419,25 @@ def main():
         key = head if head in SHARED_PALETTES else names[t]
         groups.setdefault(key, []).extend(o for o in group if o not in groups.get(key, []))
     for key, group in groups.items():
-        add_group(group)
+        add_group(group, k=OBJECT_K)
     for n in UI:
         o = by_name[n]
-        add_group([o], two_bits=n in TWO_BITS, k=1 if n in FULL_SIZE else 3 if n in THIRD else 2)
+        add_group([o], k=2 if n == "MENU_BG" else 1)   # (the backdrop at half its size)
     for e in range(EPISODES):
-        add_group([F["episode_pics"][e]])
+        add_group([F["episode_pics"][e]], k=1)
     story_ids = sorted({s for s in F["story_before"][:nlev] + F["story_after"][:nlev] if s != 0xFF}) if STORIES else []
     for s in story_ids:
         add_group([F["story_pics"][s]], two_bits=True, k=2)
-    # the themes' layers
-    big = 2500   # (layers bigger than this, at half size, in 2 bits a pixel)
+    # the themes' layers, at their size (the far ones are made at half the detail already: tools/art.py)
     for t in themes_old:
         for L in F["backgrounds"][t][2]:
-            a = F["pics"][L[0]]["rgba"]
-            add_group([L[0]], two_bits=a.shape[0] * a.shape[1] / 4 > big)
+            add_group([L[0]], k=1)
     out_bgs = bytearray()
     for t in themes_old:
         sky, ground, layers = F["backgrounds"][t]
         out_bgs += struct.pack("<HHHH", sky, ground, len(layers), 0)
         for pic, flags, par, x, y, q in layers:
-            out_bgs += struct.pack("<HHffff", pmap[pic], flags, par, x, y, q / P.rows[pmap[pic]][7])
+            out_bgs += struct.pack("<HHffff", pmap[pic], flags, par, x, y, q / (P.rows[pmap[pic]][7] / 10))
         out_bgs += bytes(20 * (8 - len(layers)))
     out_art = b""
     for t in old_types:
@@ -424,6 +474,24 @@ def main():
         max_joints = max(max_joints, len(lev["joints"]))
         max_rects = max(max_rects, len(rects))
         max_scenery = max(max_scenery, sum(fl))
+
+    # ---- the memory the pictures are read back into (src/res.c): a level's (its objects', the needed types', its
+    # layers' and the game's interface's) or the menus' (their backdrop, the logo, the episodes')
+    def frames_of(t):
+        first, count, fly, power = F["type_art"][t]
+        return ([first + j for j in range(count)] if first != 0xFFFF else []) + [x for x in (fly, power) if x != 0xFFFF]
+    menu_names = {"LOGO", "MENU_BG"}
+    in_game = {pmap[by_name[n]] for n in UI if n not in menu_names}
+    needed = {names.index(n) for n in NEEDED_TYPES}
+    cache = 0
+    for L in levels:
+        need = set(in_game)
+        for t in {t for t, *_ in L["objs"]} | needed:
+            need |= {pmap[o] for o in frames_of(t)}
+        need |= {pmap[l[0]] for l in F["backgrounds"][L["theme"]][2]}
+        cache = max(cache, sum(P.ram(i) for i in need))
+    menus = {pmap[by_name[n]] for n in menu_names} | {pmap[F["episode_pics"][e]] for e in range(EPISODES)} | in_game
+    cache = max(cache, sum(P.ram(i) for i in menus))
 
     # ---- episodes, stories, eggs
     out_episodes = b"".join(struct.pack("<HH", *r) for r in eps_rows)
@@ -468,7 +536,9 @@ def main():
           f"#define THEME_COUNT {len(themes_old)}", f"#define STORY_COUNT {len(story_ids)}",
           f"#define GOLDEN_COUNT {len(golden)}", f"#define MAX_OBJECTS {max_objects}",
           f"#define MAX_JOINTS {max_joints}", f"#define MAX_RECTS {max_rects}", f"#define MAX_SCENERY {max_scenery}",
-          f"#define LEVEL_Q {levelcode.Q}   /* mm a unit of the levels' x and y */", ""]
+          f"#define LEVEL_Q {levelcode.Q}   /* mm a unit of the levels' x and y */",
+          f"#define PIC_CACHE {cache}   /* the bytes the pictures in use take, read back (res.c) */",
+          "#define NEEDED_TYPES " + ", ".join(f"T_{ident(n)}" for n in NEEDED_TYPES), ""]
     h += ["enum {"] + [f"  C_{c}," for c in F["classes"]] + ["};", ""]
     h += ["enum {"] + [f"  T_{ident(names[t])}," for t in old_types] + ["};", ""]
     h += [f"#define PICTURE_COUNT {len(P.rows)}", "enum {"]
@@ -490,19 +560,21 @@ def main():
     pix_parts = Counter()
     for o, n in pmap.items():
         kind = "objects" if o < min(by_name.values()) else "backgrounds" if o >= 468 else "ui"
-        r = P.rows[n]
-        pix_parts[kind] += -(-(r[1] * r[2]) // (4 if r[6] & 2 else 2))
+        end = P.rows[n + 1][0] if n + 1 < len(P.rows) else len(P.pixels)
+        pix_parts[kind] += end - P.rows[n][0]
     print(f"data.bin: {len(blob)} bytes; levels {nlev} ({sizes['LEVEL_STREAMS']} + {sizes['LEVELS']}), "
           f"pictures {len(P.rows)} ({sizes['PIXELS']} pixels {dict(pix_parts)}, {sizes['PALETTES']} colours, "
           f"{sizes['PICTURES']} table), types {len(old_types)}, at most {max_objects} objects, {max_joints} joints, "
-          f"{max_rects} rectangles, {max_scenery} scenery", file=sys.stderr)
+          f"{max_rects} rectangles, {max_scenery} scenery; {cache} bytes of memory for the pictures in use",
+          file=sys.stderr)
     print("sections:", sizes, file=sys.stderr)
     if preview:
         os.makedirs(preview, exist_ok=True)
         for o, n in pmap.items():
             a = P.image(n)
-            k = P.rows[n][7]
-            Image.fromarray(a, "RGBA").resize((a.shape[1] * k, a.shape[0] * k), Image.Resampling.NEAREST).save(
+            k = P.rows[n][7] / 10
+            size = (max(1, round(a.shape[1] * k)), max(1, round(a.shape[0] * k)))
+            Image.fromarray(a, "RGBA").resize(size, Image.Resampling.NEAREST).save(
                 os.path.join(preview, f"{o:03d}_{pic_names.get(o, '')}.png"))
 
 

@@ -159,6 +159,28 @@ static void camera(int dt) {
 }
 
 /* ------------------------------------------------------------------ levels */
+/* the level's pictures read back before it is played (res.h): its objects' (each look), the birds' and things' that
+   may come, its layers', the game's interface's */
+static void warm_type(int t) {
+  const TypeArt *a = res_type_art(t);
+  if (a->first != 0xFFFF)
+    for (int k = 0; k < a->frames; k++) res_warm(a->first + k);
+  if (a->flying != 0xFFFF) res_warm(a->flying);
+  if (a->power != 0xFFFF) res_warm(a->power);
+}
+static void warm_level(void) {
+  static const uint16_t needed[] = {NEEDED_TYPES};
+  static const uint16_t ui[] = {P_LEVELOVERWIN_BUTTON_RESTART, P_LEVELOVERWIN_BUTTON_MENU, P_LEVELOVERWIN_BUTTON_NEXTLEVEL,
+                                P_ASSET_FEATHER, P_LEVELEND_FEATHER, P_BIRD_SARDINE, P_SMOKE_BIG_2, P_SMOKE_SMALL_1,
+                                P_EXPLOSION_3, P_SLINGSHOT_01_BACK, P_SLINGSHOT_01_FRONT};
+  res_forget();
+  const Background *bg = res_background(res_level(g.level)->theme);
+  for (int k = 0; k < bg->layers; k++) res_warm(bg->layer[k].pic);
+  for (unsigned k = 0; k < sizeof ui / sizeof *ui; k++) res_warm(ui[k]);
+  for (unsigned k = 0; k < sizeof needed / sizeof *needed; k++) warm_type(needed[k]);
+  for (int i = 0; i < g.count; i++) warm_type(g.obj[i].type);
+}
+
 static bool start_level(int l) {
   level = l;
   P.last = (uint16_t)l;
@@ -168,6 +190,7 @@ static bool start_level(int l) {
     dirty = true;
     return false;
   }
+  warm_level();
   View c;
   fit(g.cam + 4, &c);
   view = c;
@@ -238,6 +261,9 @@ void ui_init(void *mem, int size, uint16_t *strip) {
   arena = mem, arena_size = size;
   gfx_buf = strip;
   save_scratch(strip);   /* (the work buffer: free while the game saves) */
+  /* (and while the pictures are read back: after the strip) */
+  _Static_assert(SCREEN_W * STRIP_H * sizeof(color_t) + RES_SCRATCH <= WORK_BYTES, "the work buffer holds them");
+  res_scratch((uint8_t *)strip + SCREEN_W * STRIP_H * sizeof(color_t));
   save_load(&P);
   screen = S_TITLE;
   sel = 0;

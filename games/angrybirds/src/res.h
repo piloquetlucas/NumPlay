@@ -39,14 +39,14 @@ typedef struct {
 } LevelInfo;
 
 typedef struct {
-  uint32_t off;                   /* in D_PIXELS: 4 bits a pixel (2 with PIC_2BIT), rows of w, low bits first */
+  uint16_t off;                   /* its coded pixels in D_PIXELS (tools/shrink.py code_picture), to the next's */
   uint16_t w, h;                  /* its own pixels */
   int16_t px4, py4;               /* its pivot x 4, in its own pixels */
-  uint16_t pal;                   /* its colours (16, or 4 with PIC_2BIT) in D_PALETTES; the first see-through */
+  uint16_t pal;                   /* its 16 colours in D_PALETTES; the first see-through */
   uint8_t flags;                  /* PIC_* */
-  uint8_t k;                      /* the screen's pixels for one of its own at its size (it was made smaller) */
+  uint8_t k10;                    /* ten times the screen's pixels for one of its own at its size (made smaller) */
 } Pic;
-enum { PIC_OPAQUE = 1, PIC_2BIT = 2 };
+enum { PIC_OPAQUE = 1 };
 
 typedef struct {
   uint16_t pic, flags;            /* flags 1: in front of the world; 2: repeated across */
@@ -83,7 +83,14 @@ int res_episode_pic(int e);
 int res_story_pic(int s);
 const Pic *res_pic(int i);
 const uint16_t *res_pic_palette(const Pic *p);
+/* its pixels, 4 bits each, rows of w, low bits first: read back into memory the first time (0: they can't be) */
 const uint8_t *res_pic_pixels(const Pic *p);
+/* the memory reading a picture back takes for a while (RES_SCRATCH bytes: the strip's work memory after the strip) */
+#define RES_SCRATCH (2 * 16 * 16 * 16 + 2 * 512)
+void res_scratch(void *mem);
+/* the pictures read back forgotten (a level's are read back when it starts: res_warm) */
+void res_forget(void);
+void res_warm(int pic);
 const Background *res_background(int theme);
 const uint8_t *res_level_stream(int level, uint32_t *len);
 uint32_t res_level_silver(int level);

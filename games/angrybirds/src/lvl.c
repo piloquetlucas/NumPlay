@@ -25,11 +25,11 @@ static int rc_bit(Rc *r, int i) {
   int b;
   if (r->code < bound) {
     r->range = bound;
-    r->prob[i] = (uint16_t)(p + ((2048 - p) >> 5));
+    r->prob[i] = (uint16_t)(p + ((2048 - p) >> 4));
     b = 0;
   } else {
     r->code -= bound, r->range -= bound;
-    r->prob[i] = (uint16_t)(p - (p >> 5));
+    r->prob[i] = (uint16_t)(p - (p >> 4));
     b = 1;
   }
   rc_norm(r);

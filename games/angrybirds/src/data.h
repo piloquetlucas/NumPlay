@@ -38,6 +38,8 @@
 #define MAX_RECTS 47
 #define MAX_SCENERY 59
 #define LEVEL_Q 2   /* mm a unit of the levels' x and y */
+#define PIC_CACHE 39204   /* the bytes the pictures in use take, read back (res.c) */
+#define NEEDED_TYPES T_GROUND_HILLS, T_SLINGSHOT, T_BIRD_SARDINE, T_BIRD_ME, T_MISC_FOOD_EGG, T_BIRD_WHITE, T_BIRD_GREEN
 
 enum {
   C_BLOCK,

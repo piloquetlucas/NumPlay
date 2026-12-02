@@ -30,7 +30,10 @@ void gfx_fill(int x, int y, int w, int h, uint16_t c, int alpha);
 void gfx_rrect(int x, int y, int w, int h, int r, uint16_t c, int alpha);   /* rounded corners */
 void gfx_vgrad(int x, int y, int w, int h, uint32_t top, uint32_t bottom);  /* 0xRRGGBB, top to bottom */
 /* each row of a box its colour (the sky), from rows[0] at y0 */
-void gfx_rows(const uint16_t *rows, int x0, int y0, int x1, int y1);
+void gfx_rows(const uint16_t (*rows)[4], int x0, int y0, int x1, int y1);
+/* a colour (r, g, b: 0 to 255, 8 fractional bits) as the four RGB565 ones of row y's pixels x & 3: what RGB565
+   rounds off spread in a 4 x 4 ordered dither, so a gradient shows no bands */
+void gfx_dither(uint32_t r, uint32_t g, uint32_t b, int y, uint16_t out[4]);
 /* picture id, its pivot at (x, y), `scale` screen pixels for one of its own (times its zoom), turned by `angle`
  * radians (counterclockwise on the screen) */
 void gfx_image(int id, float x, float y, float scale, float angle, int alpha);
