@@ -18,10 +18,10 @@ BUILD_DIR = output
 REF ?=
 
 # the drawing runs every frame at -O2; the rest is small at -Os
-HOT = src/gfx.c src/view.c src/ship.c
+HOT = src/gfx.c src/view.c src/ship.c src/res.c
 COLD = $(filter-out $(HOT) src/plat_host.c src/plat_eadk.c,$(wildcard src/*.c))
 COLD_OBJ = $(patsubst src/%.c,$(BUILD_DIR)/cold/%.o,$(COLD))
-HEADERS = $(wildcard src/*.h) ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_lz.h
+HEADERS = $(wildcard src/*.h) ../common/epsilon_app.h ../common/epsilon_files.h ../common/np_lz.h ../common/np_px.h
 
 CFLAGS = -std=gnu11 $(shell $(NWLINK) eadk-cflags-device) -DEPSILON_XL=1 -DDATA_BIN='"src/data.bin"'
 CFLAGS += -O2 -Wall -Wextra -Wno-unused-parameter -fno-math-errno -fsingle-precision-constant
@@ -107,6 +107,6 @@ PORT_DATA = $(if $(filter casio-cg,$(TARGET)),build/casio-cg/data_be.bin,src/dat
 PORT_DEPS = $(filter build/%,$(PORT_DATA))
 PORT_FLAGS = -Isrc -DEPSILON_XL=1 -DDATA_BIN='"$(PORT_DATA)"' -fno-math-errno
 -include ../../platform/port.mk
-build/casio-cg/data_be.bin: src/data.bin src/data.h tools/bigendian.py
+build/casio-cg/data_be.bin: src/data.bin src/data.h tools/bigendian.py ../common/np_px.py
 	@mkdir -p $(@D)
 	$(Q) python3 tools/bigendian.py src/data.bin src/data.h $@

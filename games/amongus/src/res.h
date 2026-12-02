@@ -88,8 +88,8 @@ typedef struct {
 } ShipHead;
 static inline const ShipHead *ship_head(void) { return (const ShipHead *)blob(BLOB_SHIP); }
 /* the most blocks the screen can show at once, across and down */
-#define SHIP_VCOLS ((SCREEN_W / SHIP_S + 1) / SHIP_BLOCK + 2)
-#define SHIP_VROWS ((SCREEN_H / SHIP_S + 1) / SHIP_BLOCK + 2)
+#define SHIP_VCOLS ((SCREEN_W / SHIP_S + SHIP_BLOCK - 1) / SHIP_BLOCK + 1)
+#define SHIP_VROWS ((SCREEN_H / SHIP_S + SHIP_BLOCK - 1) / SHIP_BLOCK + 1)
 typedef struct {
   int bx0, by0;               /* the first block (may be outside the ship) */
   const uint8_t *blk[SHIP_VROWS][SHIP_VCOLS];   /* NULL: nothing there (space) */

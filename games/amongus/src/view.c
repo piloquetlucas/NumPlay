@@ -1,6 +1,7 @@
 /* Among Us: the ship around the player: the floor, doors, vents, bodies and players in depth order (objects in
  * front drawn again over whoever is behind them), then the dark outside the player's light. */
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 #include "game.h"
 #include "gfx.h"
@@ -37,6 +38,53 @@ static void draw_tiles(void) {
         gfx_band[(y - gfx_y0) * SCREEN_W + x] = (h >> 20 & 1) ? 0xFFFF : 0x8C71;
     }
   const uint16_t *pal = ship_head()->pal;
+#if SHIP_S == 2
+  /* texels of 2 x 2 pixels: both rows of a texel drawn at once when the band holds them; a texel two pixels in one
+   * word when they line up with the words */
+  uint32_t pal32[SHIP_COLORS];
+  for (int i = 0; i < SHIP_COLORS; i++) pal32[i] = pal[i] * 0x10001u;
+  int tx0 = fdiv(view.cx, 2), odd = view.cx - tx0 * 2;   /* (odd: the first texel shows its right pixel only) */
+  int bx0 = fdiv(tx0, SHIP_BLOCK) - ship_view.bx0;
+  bool words = !odd && !((uintptr_t)gfx_band & 3);
+  for (int r = 0; r < BAND;) {
+    int two = r + 1 < BAND && !((y0 + r) & 1);
+    int ty = fdiv(y0 + r, 2), by = fdiv(ty, SHIP_BLOCK) - ship_view.by0;
+    uint16_t *ra = gfx_band + r * SCREEN_W, *rb = two ? ra + SCREEN_W : ra;
+    r += 1 + two;
+    if ((unsigned)by >= SHIP_VROWS) continue;
+    int bx = bx0, u = tx0 & (SHIP_BLOCK - 1), x = -odd;   /* x: the screen column of the texel's left pixel */
+    while (x < SCREEN_W) {
+      const uint8_t *b = (unsigned)bx < SHIP_VCOLS ? ship_view.blk[by][bx] : 0;
+      int k = SHIP_BLOCK - u, q = x;
+      x += 2 * k;
+      if (b) {
+        const uint8_t *src = b + (ty & (SHIP_BLOCK - 1)) * SHIP_BLOCK + u;
+        if (k > (SCREEN_W - q + 1) / 2) k = (SCREEN_W - q + 1) / 2;
+        if (q < 0) {
+          unsigned i = *src++;
+          if (i) ra[0] = rb[0] = pal[i];
+          q += 2, k--;
+        }
+        if (words) {
+          uint32_t *wa = (uint32_t *)(void *)(ra + q), *wb = (uint32_t *)(void *)(rb + q);
+          for (int j = 0; j < k; j++) {
+            unsigned i = src[j];
+            if (i) wa[j] = wb[j] = pal32[i];
+          }
+        } else {
+          for (int j = 0; j < k; j++, q += 2) {
+            unsigned i = src[j];
+            if (!i) continue;
+            uint16_t c = pal[i];
+            ra[q] = rb[q] = c;
+            if (q + 1 < SCREEN_W) ra[q + 1] = rb[q + 1] = c;
+          }
+        }
+      }
+      u = 0, bx++;
+    }
+  }
+#else
   /* the texel column at the screen's left, and how many of its pixels show */
   int tx0 = fdiv(view.cx, SHIP_S), first = SHIP_S - (view.cx - tx0 * SHIP_S);
   int bx0 = fdiv(tx0, SHIP_BLOCK) - ship_view.bx0;
@@ -63,6 +111,7 @@ static void draw_tiles(void) {
       n = SHIP_S, u = 0, bx++;
     }
   }
+#endif
 }
 
 /* the ship's colour at screen pixel (x, y), or -1 for space */
@@ -75,20 +124,20 @@ static inline int ship_px(int x, int y) {
 static void restamp(const FrontRec *F, int cx0, int cy0, int cx1, int cy1) {
   const uint8_t *m = core(CORE_FRONT_MASKS + F->off);
   int stride = (F->w + 7) >> 3;
-  int x0 = F->x * SHIP_S - view.cx, y0 = F->y * SHIP_S - view.cy;
+  int x0 = F->x * MASK_S - view.cx, y0 = F->y * MASK_S - view.cy;
   if (cy0 < gfx_y0) cy0 = gfx_y0;
   if (cy1 > gfx_y0 + BAND) cy1 = gfx_y0 + BAND;
   if (cy0 < y0) cy0 = y0;
-  if (cy1 > y0 + F->h * SHIP_S) cy1 = y0 + F->h * SHIP_S;
+  if (cy1 > y0 + F->h * MASK_S) cy1 = y0 + F->h * MASK_S;
   if (cx0 < x0) cx0 = x0;
-  if (cx1 > x0 + F->w * SHIP_S) cx1 = x0 + F->w * SHIP_S;
+  if (cx1 > x0 + F->w * MASK_S) cx1 = x0 + F->w * MASK_S;
   if (cx0 < 0) cx0 = 0;
   if (cx1 > SCREEN_W) cx1 = SCREEN_W;
   for (int y = cy0; y < cy1; y++) {
-    const uint8_t *mr = m + (y - y0) / SHIP_S * stride;
+    const uint8_t *mr = m + (y - y0) / MASK_S * stride;
     uint16_t *row = gfx_band + (y - gfx_y0) * SCREEN_W;
     for (int x = cx0; x < cx1; x++) {
-      int u = (x - x0) / SHIP_S;
+      int u = (x - x0) / MASK_S;
       if (!(mr[u >> 3] >> (u & 7) & 1)) continue;
       int c = ship_px(x, y);
       if (c >= 0) row[x] = (uint16_t)c;
@@ -212,8 +261,8 @@ void view_prepare(void) {
   }
   nfronts = 0;
   for (int f = 0; f < N_FRONT; f++) {
-    int x = FRONT[f].x * SHIP_S - view.cx, y = FRONT[f].y * SHIP_S - view.cy;
-    if (x < SCREEN_W && y < SCREEN_H && x + FRONT[f].w * SHIP_S > 0 && y + FRONT[f].h * SHIP_S > 0)
+    int x = FRONT[f].x * MASK_S - view.cx, y = FRONT[f].y * MASK_S - view.cy;
+    if (x < SCREEN_W && y < SCREEN_H && x + FRONT[f].w * MASK_S > 0 && y + FRONT[f].h * MASK_S > 0)
       fronts[nfronts++] = (uint8_t)f;
   }
 }
@@ -233,8 +282,8 @@ static void draw_items(void) {
     for (int n = 0; n < nfronts; n++) {
       const FrontRec *F = &FRONT[fronts[n]];
       if (F->z >= it->z) continue;
-      int x = F->x * SHIP_S - view.cx, y = F->y * SHIP_S - view.cy;
-      if (x >= it->x1 || y >= it->y1 || x + F->w * SHIP_S <= it->x0 || y + F->h * SHIP_S <= it->y0) continue;
+      int x = F->x * MASK_S - view.cx, y = F->y * MASK_S - view.cy;
+      if (x >= it->x1 || y >= it->y1 || x + F->w * MASK_S <= it->x0 || y + F->h * MASK_S <= it->y0) continue;
       restamp(F, it->x0, it->y0, it->x1, it->y1);
     }
     /* doors in front of it */
